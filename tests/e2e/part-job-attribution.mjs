@@ -65,7 +65,7 @@ await page.locator('[data-list-rows="titles"] [data-item-title]').nth(1).fill("E
 await page.click("[data-parts-add]");
 await page.selectOption("[data-part-row] [data-part-id]", "p2");
 await page.selectOption("[data-part-row] [data-part-job]", { label: "Engine air filter" });
-await page.click('.modal button:text-is("Schedule it")');
+await page.click('.modal button:text-is("Save")');
 await page.waitForTimeout(400);
 const v2 = await page.evaluate(() => window.__db["vehicles/v2/services"]);
 const oilChange = v2.find((s) => s.title === "Oil change");

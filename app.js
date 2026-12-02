@@ -71,6 +71,10 @@ import {
   consumedBy,
   neededBy,
   setAsideByPart,
+  committedByPart,
+  committedFor,
+  isCommitted,
+  serviceStage,
   legacyReservedByPart,
   freeQuantity,
   serviceNameReport,
@@ -1090,6 +1094,10 @@ async function movePartsToPhysicalStock() {
 function takenFor(record) {
   if (!record) return [];
   if (record.status === "done") return consumedBy(record);
+  // A scheduled job (committed, with a date) has taken its parts out.
+  if (isCommitted(record)) return committedFor(record);
+  // A planned one hasn't -- unless it was booked the old way and the shelf
+  // hasn't made its move yet.
   return !physicalStockDone && record.reserved ? neededBy(record) : [];
 }
 
@@ -1099,19 +1107,45 @@ function vehicleSetAside(state) {
   return setAsideByPart([...(state.otherBooked || []), ...(state.services || [])]);
 }
 
-// The shelf as a service sheet's parts picker sees it: each part with what's
-// free to put on this record -- the shelf less what booked jobs have set
-// aside, giving back whatever this record itself already holds, so editing a
-// job doesn't count its own parts against it.
+// The shelf as a service sheet's parts picker sees it, for the records being
+// edited: `onShelf` is what's in the inventory plus whatever these records
+// have already taken out (a scheduled job's parts, a finished one's), which
+// is what scheduling them can draw on; `free` is that less what other planned
+// jobs mean to use, which is what the picker shows.
 function partsCatalogue(state, ...records) {
-  const setAside = vehicleSetAside(state);
-  const own = new Map();
-  for (const used of records.flatMap((record) => [...neededBy(record), ...consumedBy(record)])) {
-    if (used.partId) own.set(used.partId, (own.get(used.partId) || 0) + (Number(used.quantity) || 0));
+  const planned = vehicleSetAside(state);
+  const ownTaken = new Map();
+  const ownPlanned = new Map();
+  const add = (map, list) => {
+    for (const used of list) if (used.partId) map.set(used.partId, (map.get(used.partId) || 0) + (Number(used.quantity) || 0));
+  };
+  for (const record of records) {
+    add(ownTaken, takenFor(record));
+    if (record && !isCommitted(record) && record.status !== "done") add(ownPlanned, neededBy(record));
   }
-  // A booked record's own share is in setAside already; a finished one's
-  // came off the shelf, so both are added back the same way.
-  return (state.parts || []).map((part) => ({ ...part, free: freeQuantity(part, setAside) + (own.get(part.id) || 0) }));
+  return (state.parts || []).map((part) => {
+    const onShelf = (Number(part.quantity) || 0) + (ownTaken.get(part.id) || 0);
+    const plannedByOthers = Math.max(0, (planned.get(part.id) || 0) - (ownPlanned.get(part.id) || 0));
+    return { ...part, onShelf, free: onShelf - plannedByOthers };
+  });
+}
+
+// Scheduling a job takes its parts out of the inventory, so it needs them all
+// on the shelf. Returns what's short, as "0W-20 oil (need 5 qt, have 3)".
+function shortForScheduling(catalogue, partsNeeded) {
+  const need = new Map();
+  for (const used of partsNeeded || []) {
+    if (used && used.partId) need.set(used.partId, (need.get(used.partId) || 0) + (Number(used.quantity) || 0));
+  }
+  const short = [];
+  for (const [partId, wanted] of need) {
+    const part = catalogue.find((candidate) => candidate.id === partId);
+    if (!part || partKind(part) === "tool") continue;
+    if (wanted > part.onShelf + 1e-9) {
+      short.push(`${part.name} (need ${roundQty(wanted)} ${part.unit || "each"}, have ${roundQty(part.onShelf)})`);
+    }
+  }
+  return short;
 }
 
 // Everything the coming-up section needs, in one pass. `vehiclesPromise`,
@@ -1543,6 +1577,7 @@ function renderPartsView() {
       // shelf itself.
       try {
         state.reserved = setAsideByPart(services);
+        state.committed = committedByPart(services);
       } catch (err) {
         console.warn("Couldn't work out what's reserved across the garage", err);
         state.reserved = new Map();
@@ -1658,7 +1693,9 @@ function drawParts(listEl, state) {
   }
 
   const list = (parts) =>
-    `<div class="list">${parts.map((part) => partRowHtml(part, state.vehicles, state.reserved, state.log.get(part.id))).join("")}</div>`;
+    `<div class="list">${parts
+      .map((part) => partRowHtml(part, state.vehicles, state.reserved, state.log.get(part.id), state.committed))
+      .join("")}</div>`;
   if (groups.size === 1 && groups.has("")) {
     listEl.innerHTML = list(parts);
     return;
@@ -1718,18 +1755,21 @@ function formatQuantity(part, quantity = Number(part.quantity) || 0) {
   return perBuyUnit !== 1 ? `${base} · ${roundQty(quantity * perBuyUnit)} ${useIn}` : base;
 }
 
-// The bold figure is what's physically on the shelf -- the stored
-// `quantity`. Booked jobs only set parts aside, so this line says how much of
-// it they have and what's free, which is what the running-low flag and the
-// buy list go by. On its own line rather than packed into the bold figure,
-// which needs to stay short enough not to wrap oddly on a narrow phone.
-function reservedLineHtml(part, reserved) {
-  if (!reserved) return "";
-  const free = roundQty((Number(part.quantity) || 0) - reserved);
-  const setAside = roundQty(reserved);
-  return `<span class="row-meta">${escapeHtml(
-    `${setAside} ${unitText(setAside, part.unit)} set aside for jobs · ${free} ${unitText(free, part.unit)} free`
-  )}</span>`;
+// The bold figure is what's in the inventory -- the stored `quantity`:
+// what's on the shelf, less what scheduled jobs have taken out. The lines
+// under it explain the rest: how much of it planned jobs mean to use (and so
+// what's free, which the running-low flag and the buy list go by), and how
+// much is out for scheduled jobs. On their own lines rather than packed into
+// the bold figure, which needs to stay short enough not to wrap oddly on a
+// narrow phone.
+function reservedLineHtml(part, planned, committed = 0) {
+  const lines = [];
+  if (planned) {
+    const free = roundQty((Number(part.quantity) || 0) - planned);
+    lines.push(`${roundQty(planned)} planned · ${free} ${unitText(free, part.unit)} free`);
+  }
+  if (committed) lines.push(`${roundQty(committed)} ${unitText(committed, part.unit)} out for scheduled jobs`);
+  return lines.map((line) => `<span class="row-meta">${escapeHtml(line)}</span>`).join("");
 }
 
 // Each part's stock-log entries, newest first.
@@ -1760,9 +1800,10 @@ function historyLineHtml(entries) {
   return `<span class="row-meta history-line">${escapeHtml(text)}</span>`;
 }
 
-function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent = []) {
+function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent = [], committedByPartId = new Map()) {
   const low = isLowStock(part, reservedByPartId);
   const reserved = reservedByPartId.get(part.id) || 0;
+  const committed = (committedByPartId && committedByPartId.get(part.id)) || 0;
   // Using more than the shelf held leaves a negative count. That's kept
   // rather than clamped -- it means the count was wrong, and hiding it would
   // lose the only evidence of that -- but it's shown as a discrepancy, not as
@@ -1798,7 +1839,7 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
       </div>
       <div class="row-side">
         <span class="part-qty ${negative ? "negative" : low ? "low" : ""}">${escapeHtml(formatQuantity(part))}</span>
-        ${reservedLineHtml(part, reserved)}
+        ${reservedLineHtml(part, reserved, committed)}
         ${negative ? `<span class="row-meta">below zero — worth a recount</span>` : ""}
         <div class="row-actions">
           <button class="ghost use-btn" data-act="use-part" data-id="${part.id}" title="Log what you used">Use</button>
@@ -2098,7 +2139,7 @@ function stockEntryLabel(entry) {
       return "Starting count";
     case "job":
       if (entry.done && entry.change <= 0) return `Used on ${entry.serviceTitle || "a job"}`;
-      return entry.change < 0 ? `Booked onto ${entry.serviceTitle || "a job"}` : `Back from ${entry.serviceTitle || "a job"}`;
+      return entry.change < 0 ? `Out for ${entry.serviceTitle || "a job"}` : `Back from ${entry.serviceTitle || "a job"}`;
     default:
       return entry.vendor ? `Bought from ${entry.vendor}` : "Bought";
   }
@@ -2215,7 +2256,7 @@ async function openPartHistory(part, state) {
         <div class="row-main">
           <span class="row-title-text">${escapeHtml(jobForPart(service, used))}</span>
           <span class="row-meta">${escapeHtml(vehicleName(service.vehicleId))}${when ? ` · ${escapeHtml(formatISO(when))}` : ""} · ${
-            done ? "used" : "set aside"
+            done ? "used" : isCommitted(service) ? "scheduled" : "planned"
           }</span>
         </div>
         <div class="row-side"><span class="part-qty">${escapeHtml(String(used.quantity))} ${escapeHtml(used.unit || part.unit || "each")}</span></div>
@@ -3032,6 +3073,19 @@ function statsGridHtml(summary, serviceCostCents) {
   `;
 }
 
+// Which stage a service not yet done is at: planned (parts still on the
+// shelf) or scheduled (a date, and its parts out of the inventory).
+function stageLineHtml(service) {
+  const stage = serviceStage(service);
+  if (stage === "done") return "";
+  const fromShop = service.partsFrom === "shop";
+  const text =
+    stage === "scheduled"
+      ? `Scheduled${fromShop ? " · the shop supplies the parts" : neededBy(service).length ? " · parts out of the inventory" : ""}`
+      : `Planned${fromShop ? " · the shop supplies the parts" : ""}`;
+  return `<span class="row-meta stage-line ${stage}">${escapeHtml(text)}</span>`;
+}
+
 function serviceRowHtml(service, ctx) {
   const status = serviceStatus(service, ctx);
   // The row itself opens the edit sheet (which holds Delete); only the one
@@ -3043,11 +3097,17 @@ function serviceRowHtml(service, ctx) {
         <span class="row-meta">${escapeHtml(dueSummary(service, ctx.odometerMiles))}</span>
         ${service.shop ? `<span class="row-meta">${escapeHtml(service.shop)}</span>` : ""}
         ${service.notes ? `<span class="row-note">${escapeHtml(service.notes)}</span>` : ""}
+        ${stageLineHtml(service)}
         ${partsNeededHtml(service, ctx.parts, ctx.setAside)}
         ${photoTagHtml(service)}
       </div>
       <div class="row-side">
         <span class="badge ${status.key}">${escapeHtml(status.label)}</span>
+        ${
+          serviceStage(service) === "planned"
+            ? `<button class="secondary small" data-act="schedule-service" data-id="${service.id}">Schedule</button>`
+            : ""
+        }
         <button class="approve small" data-act="complete-service" data-id="${service.id}">Mark done</button>
       </div>
     </div>
@@ -3336,6 +3396,10 @@ function handleVehicleAction(action, id, state) {
       return openCompletedServiceForm(state, state.services.find((s) => s.id === id) || null, odometerMiles, {
         completing: true,
       });
+    case "schedule-service": {
+      const service = state.services.find((s) => s.id === id);
+      return service ? openScheduleServiceForm(state, service, odometerMiles, { stage: "scheduled" }) : null;
+    }
     case "vehicle-menu":
       return openVehicleMenu(state);
     case "toggle-fillups":
@@ -3621,12 +3685,19 @@ function openAddServiceMenu(state, odometerMiles) {
 // list on several new jobs would take it off the shelf several times over for
 // what's really one intended pick. Add parts to any other job afterward by
 // editing it on its own.
-async function openScheduleServiceForm(state, existing, odometerMiles) {
+// Planning and scheduling share one sheet, since a service moves from one to
+// the other: planned, it's an intention and its parts stay on the shelf;
+// scheduled, it has a date and its parts come out of the inventory. `stage`
+// opens it at one or the other (a Schedule button opens a planned job at
+// "scheduled").
+async function openScheduleServiceForm(state, existing, odometerMiles, { stage = null } = {}) {
+  const catalogue = partsCatalogue(state, existing);
+  const startStage = stage || (existing ? serviceStage(existing) : "planned");
   const values = await openFormModal({
-    title: existing ? "Edit scheduled service" : "Schedule service",
+    title: existing ? (startStage === "scheduled" ? "Schedule service" : "Edit planned service") : "Plan a service",
     hint: existing
-      ? "Set a date, a mileage, both, or neither — whichever's set is what the reminder goes by."
-      : "Set a date, a mileage, both, or neither — whichever's set is what the reminder goes by. Add a line for each job due at the same time.",
+      ? "Planned leaves the parts on the shelf. Scheduled needs a date and takes them out of the inventory."
+      : "Planned leaves the parts on the shelf. Scheduled needs a date and takes them out of the inventory. Add a line for each job done at the same time.",
     fields: [
       existing
         ? {
@@ -3649,7 +3720,28 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
             suggestions: serviceSuggestions(state),
             onChange: kitAutofill(state, "partsNeeded"),
           },
-      { name: "dueOn", label: "Due date", type: "date", half: true, value: existing?.dueOn || "" },
+      {
+        name: "stage",
+        label: "Stage",
+        type: "select",
+        value: startStage,
+        options: [
+          { value: "planned", label: "Planned — parts stay on the shelf" },
+          { value: "scheduled", label: "Scheduled — has a date; parts come out" },
+        ],
+      },
+      {
+        name: "partsFrom",
+        label: "Parts from",
+        type: "select",
+        value: existing?.partsFrom === "shop" ? "shop" : "shelf",
+        options: [
+          { value: "shelf", label: "My shelf" },
+          { value: "shop", label: "The shop supplies them" },
+        ],
+        hint: "A shop that supplies its own parts never touches your inventory.",
+      },
+      { name: "dueOn", label: "Date", type: "date", half: true, value: existing?.dueOn || "" },
       {
         name: "dueOdometer",
         label: "Due at (mi)",
@@ -3673,22 +3765,31 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
         label: "Parts needed (optional)",
         type: "parts",
         value: existing?.partsNeeded || [],
-        catalogue: partsCatalogue(state, existing),
+        catalogue,
         vehicleId: state.id,
         // Several jobs booked at once: each part says which one it's for.
         appliesTo: existing ? undefined : "titles",
         hint: existing
-          ? "Taken off the shelf as soon as you save this — put it back by clearing the part here or deleting the job."
-          : "Taken off the shelf as soon as you save this. Adding more than one job above? Pick which job each part is for.",
+          ? "Planned, these stay on the shelf. Scheduled, they come out of the inventory until the job's done."
+          : "Planned, these stay on the shelf. Scheduled, they come out of the inventory. More than one job above? Pick which job each part is for.",
       },
       { name: "notes", label: "Notes (optional)", type: "textarea", value: existing?.notes || "" },
     ],
-    submitLabel: existing ? "Save changes" : "Schedule it",
+    submitLabel: existing ? "Save changes" : "Save",
     destructive: existing ? { label: "Delete this service" } : null,
     validate: (v) => {
       const titled = existing ? !!v.title : (v.titles || []).some((item) => item.title);
       if (!titled) return "What service is it?";
       if (v.dueOdometer && !Number.isFinite(Number(v.dueOdometer))) return "That mileage doesn't look right.";
+      if (v.stage === "scheduled") {
+        if (!v.dueOn) return "Scheduling it needs a date. Without one, keep it planned.";
+        if (v.partsFrom !== "shop") {
+          const short = shortForScheduling(catalogue, v.partsNeeded);
+          if (short.length) {
+            return `Not enough on the shelf to schedule it: ${short.join(", ")}. Buy them first, keep it planned, or have the shop supply them.`;
+          }
+        }
+      }
       return null;
     },
   });
@@ -3698,31 +3799,35 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
     return;
   }
 
+  const scheduling = values.stage === "scheduled";
   const shared = {
     status: "scheduled",
+    committed: scheduling,
+    partsFrom: values.partsFrom === "shop" ? "shop" : "shelf",
     dueOn: values.dueOn || null,
     dueOdometerMiles: values.dueOdometer ? Math.round(Number(values.dueOdometer)) : null,
     shop: values.shop || null,
     notes: values.notes || null,
+    // The old way's marker, retired: takenFor now says what a job has taken.
+    reserved: false,
   };
 
   if (existing) {
     const partsNeeded = values.partsNeeded || [];
-    // A booked job only sets its parts aside: nothing on the shelf moves
-    // until it's done. Only a job booked the old way, on a shelf that hasn't
-    // yet moved to physical counting, still had its parts taken at booking,
-    // and so moves the shelf by the difference here (see takenFor).
+    // The shelf moves by the difference between what the job had taken and
+    // what it takes now: scheduling takes its parts out, going back to
+    // planned (or to the shop's parts) puts them back, and a planned job
+    // moves nothing.
     await ensurePhysicalStock();
     const before = takenFor(existing);
-    const stillOld = before.length > 0;
+    const updated = { ...existing, ...shared, title: values.title, partsNeeded };
     await updateDoc(doc(db, "vehicles", state.id, "services", existing.id), {
       ...shared,
       title: values.title,
       partsNeeded,
-      reserved: stillOld,
     });
-    if (stillOld) await applyPartUsage(before, partsNeeded, { vehicleId: state.id, title: values.title });
-    showToast("Service updated");
+    await applyPartUsage(before, takenFor(updated), { vehicleId: state.id, title: values.title });
+    showToast(scheduling ? "Service scheduled" : "Service updated");
   } else {
     const titles = (values.titles || []).map((item) => item.title).filter(Boolean);
     // Each job gets the parts picked for it; a part with no job picked goes
@@ -3749,7 +3854,15 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
         })
       )
     );
-    showToast(titles.length > 1 ? `${titles.length} services scheduled` : "Service scheduled");
+    // Scheduled from the start: its parts come out now.
+    if (scheduling && shared.partsFrom === "shelf") {
+      for (const [index, title] of titles.entries()) {
+        const parts = partsFor(title, index);
+        if (parts.length) await applyPartUsage([], parts, { vehicleId: state.id, title });
+      }
+    }
+    const what = scheduling ? "scheduled" : "planned";
+    showToast(titles.length > 1 ? `${titles.length} services ${what}` : `Service ${what}`);
   }
   await recomputeSummary(state.id);
 }
@@ -3865,6 +3978,18 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         hint: "Added on top of the items above.",
       },
       {
+        name: "partsFrom",
+        label: "Parts from",
+        type: "select",
+        value:
+          existing?.partsFrom === "shop" || (folding || []).some((record) => record.partsFrom === "shop") ? "shop" : "shelf",
+        options: [
+          { value: "shelf", label: "My shelf" },
+          { value: "shop", label: "The shop supplied them" },
+        ],
+        hint: "Parts the shop supplied are kept on the record but never touch your inventory.",
+      },
+      {
         name: "partsUsed",
         label: "Parts used (optional)",
         type: "parts",
@@ -3964,6 +4089,8 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     dueOn: null,
     dueOdometerMiles: null,
     parts: partsUsed,
+    partsFrom: values.partsFrom === "shop" ? "shop" : "shelf",
+    committed: false,
     partsNeeded: null,
   };
 
@@ -3987,12 +4114,14 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
   // to physical counting can't have its parts handed back by that move too.
   await ensurePhysicalStock();
   const partsBefore = combining
-    ? [...(existing?.parts || []), ...combining.flatMap((record) => record.parts || [])]
+    ? [...takenFor(existing), ...combining.flatMap((record) => takenFor(record))]
     : takenFor(existing);
   // The shelf moves here without logging each step: what the log should say
   // about a finished visit is what it used, which is written once below,
   // after any folded-in jobs have handed back what they had set aside.
-  await applyPartUsage(partsBefore, partsUsed, { quiet: true });
+  // Parts the shop supplied are on the record but never on the shelf.
+  const usedFromShelf = payload.partsFrom === "shop" ? [] : partsUsed;
+  await applyPartUsage(partsBefore, usedFromShelf, { quiet: true });
 
   const services = collection(db, "vehicles", state.id, "services");
   let serviceId;
@@ -4032,7 +4161,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     await deleteServicePhotos(state.id, record.id);
     await deleteDoc(doc(db, "vehicles", state.id, "services", record.id));
   }
-  await logVisitParts([...partsBefore, ...handedBack], partsUsed, {
+  await logVisitParts([...partsBefore, ...handedBack], usedFromShelf, {
     vehicleId: state.id,
     title: payload.title,
     on: values.servicedOn,

@@ -36,7 +36,7 @@ await page.selectOption("[data-part-id]", "p1");
 await page.fill("[data-part-qty]", "3");
 await page.dispatchEvent("[data-part-qty]", "change");
 check("asking for exactly what's free raises no warning", !/only 3 qt free/.test(await page.locator(".modal").textContent()));
-await page.click('.modal button:text-is("Schedule it")');
+await page.click('.modal button:text-is("Save")');
 await page.waitForTimeout(400);
 check("booking a job doesn't move the shelf", (await oilQty()) === baseline);
 check("…the job carries what it needs", (await job("Belt replacement"))?.partsNeeded?.[0]?.quantity === 3);

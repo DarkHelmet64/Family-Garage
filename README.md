@@ -556,19 +556,33 @@ see [The stock log](#the-stock-log). Brands, categories and vendors you've alrea
 typed are offered back as you type, so "Fram" doesn't become "fram" on the next
 row.
 
-It works like an actual cabinet: the count is what's physically on the shelf.
-Booking a job with parts **sets them aside** — they're still on the shelf, just
-spoken for — and they come off when the job is marked done, the moment they'd
-actually go into the car. What's **free** is the shelf less everything booked
-jobs have set aside, and that's what the running-low flag and [the buy
-list](#whats-coming-up) go by, so a job booked months out still prompts a
-restock in time.
+It works like an actual cabinet, and a service moves through three stages
+that the inventory follows:
 
-The bold figure on each row is what's **physically on the shelf**. When some
-of it is set aside for scheduled jobs, the line under it says how it splits —
-**5 qt set aside for jobs · 3 qt free** — and the running-low flag and the buy
-list go by what's free, so a job you've booked still prompts you to restock
-in time. A part with nothing set aside shows just the one figure.
+1. **Planned** — a service you mean to do, with parts assigned. Nothing leaves
+   the shelf; the inventory just shows them as planned: **3 cabin filters · 1
+   planned · 2 free**.
+2. **Scheduled** — it has a date and everything it needs, and its parts **come
+   out of the inventory**. Scheduling needs a date, and it's refused if the
+   shelf can't cover every part, naming what's short — buy it first, keep the
+   service planned, or have the shop supply it.
+3. **Done** — marked done, its parts are recorded as used. A scheduled job's
+   parts are already out, so nothing moves again unless you used a different
+   amount.
+
+Moving a scheduled service back to planned, or deleting it, puts its parts
+back. Each service also says where its parts come from: **My shelf**, or **The
+shop supplies them** — a shop job's parts are on the record (what was fitted,
+what it cost) but never touch your inventory, at any stage.
+
+What's **free** is the inventory less what planned services mean to use, and
+that's what the running-low flag and [the buy list](#whats-coming-up) go by,
+so a service planned months out still prompts a restock in time.
+
+The bold figure on each row is what's **in the inventory** — on the shelf, less
+anything out for scheduled services. The lines under it explain the rest:
+**5 planned · 3 qt free**, and **2 qt out for scheduled jobs**. A part nothing
+is planned or scheduled for shows just the one figure.
 
 Under each part's name is a line of its recent history — **Used on Blue
 Odyssey, Oct 3 · Bought from NAPA, Sep 28** — from [the stock
@@ -648,10 +662,10 @@ a count that's drifted can be traced instead of just overwritten:
   jobs) and logs the difference. Editing a part no longer has an **On the
   shelf** box to type over; the count only moves through Use, purchases,
   recounts and jobs.
-- Finishing a job takes its parts off and logs **Used on** that job with the
-  amount used. Changing what a finished job used logs the difference, and
-  deleting it logs the parts going back. Booking a job only sets parts aside,
-  which moves nothing, so it isn't logged.
+- Scheduling a service logs its parts going **Out for** it; moving it back to
+  planned or deleting it logs them coming back. Finishing it logs **Used on**
+  that job with the amount used. Changing what a finished job used logs the
+  difference. Planning a service moves nothing, so it isn't logged.
 - A Use, recount or starting count logged by mistake can be undone from the
   part's history (**Undo** on its row): the entry goes, and the count moves
   back by what it moved.
@@ -781,11 +795,12 @@ they always did, and so do records written before any of this existed.
 ### Booking a job's parts ahead of time
 
 The scheduled-service sheet has **Parts needed** too — the same picker, the
-same behavior: pick what the job will take, and it's set aside on the shelf
-when you save. The job then shows what it needs in the service list, in amber
-if that part is running low once everything set aside is counted, and **Mark
-done** starts from that same list — save it and those parts come off the
-shelf, adjusted for whatever you actually used.
+same behavior: pick what the job will take. Saved as **planned**, those parts
+stay on the shelf; saved as **scheduled** (or with **Schedule** on its row),
+they come out of the inventory. The job shows its stage and what it needs in
+the service list, in amber if that part is running low once everything planned
+is counted, and **Mark done** starts from that same list — adjusted for
+whatever you actually used.
 
 A [schedule entry](#the-service-schedule) — the recurring rule itself, not a
 booked job — can carry its own **Parts needed** too, but that one's only ever

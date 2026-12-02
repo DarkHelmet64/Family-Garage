@@ -25,7 +25,7 @@ let r = await reads();
 check("the shelf reads scheduled jobs only", keys(r, "onSnapshot").includes("collectionGroup:services?status==scheduled"));
 check("…not every service ever logged", !keys(r, "onSnapshot").includes("collectionGroup:services"));
 check("the shelf reads only the recent stock log", keys(r, "onSnapshot").some((k) => k.startsWith("purchases?purchasedOn>=")) && !keys(r, "onSnapshot").includes("purchases"));
-check("set-aside figures still show", /5 qt set aside for jobs/.test(await page.locator('.part-row[data-id="p1"]').textContent()));
+check("set-aside figures still show", /5 planned/.test(await page.locator('.part-row[data-id="p1"]').textContent()));
 
 // A part's history reads its own entries, not the whole log.
 await page.click('.part-row[data-id="p1"]');
@@ -85,6 +85,6 @@ await fallback.page.goto(`${fallback.base}?parts`, { waitUntil: "networkidle" })
 await fallback.page.waitForTimeout(400);
 const fr = await fallback.page.evaluate(() => window.__reads);
 check("without the index, it falls back to reading every service", Object.keys(fr.onSnapshot).includes("collectionGroup:services"));
-check("…and the set-aside figures still show", /5 qt set aside for jobs/.test(await fallback.page.locator('.part-row[data-id="p1"]').textContent()));
+check("…and the set-aside figures still show", /5 planned/.test(await fallback.page.locator('.part-row[data-id="p1"]').textContent()));
 report(fallback.errors);
 await fallback.close();

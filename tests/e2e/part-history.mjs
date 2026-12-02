@@ -32,7 +32,7 @@ check("history opens as its own overlay, stacked on the edit sheet", modals === 
 const historyText = await page.locator(".overlay").last().textContent();
 check("shows the one logged purchase", /8 qt/.test(historyText) && /NAPA/.test(historyText));
 check("shows both jobs that set it aside, each naming its job and vehicle", /Brake pads/.test(historyText) && /Wiper blades/.test(historyText) && /Blue Odyssey/.test(historyText));
-check("both read as set aside, not used -- neither job is actually done", (historyText.match(/· set aside/g) || []).length === 2 && !/· used\b/.test(historyText));
+check("both read as planned, not used -- neither job is actually done", (historyText.match(/· planned/g) || []).length === 2 && !/· used\b/.test(historyText));
 
 await page.click(".overlay:last-of-type #history-close");
 await page.waitForTimeout(150);

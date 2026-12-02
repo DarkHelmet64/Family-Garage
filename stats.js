@@ -417,29 +417,63 @@ export function shortageVendors(shortages) {
 // holding a string, an object or a null in one can't break every caller.
 const partEntries = (list) => (Array.isArray(list) ? list.filter((used) => used && typeof used === "object") : []);
 
-// What a record has taken off the shelf: a finished job's parts. A booked job
-// has taken nothing yet -- its parts are only set aside until it's done.
-export function consumedBy(record) {
-  return record && record.status === "done" ? partEntries(record.parts) : [];
+// A service moves through three stages, and only one of them is "booked
+// with a date and the parts in hand":
+//   planned   - status "scheduled", not committed: an intention. Its parts
+//               stay on the shelf; the inventory just shows them as planned.
+//   scheduled - status "scheduled" and `committed`: it has a date, and its
+//               parts have come out of the inventory.
+//   done      - status "done": its parts were used.
+// A service whose parts the shop supplies (`partsFrom: "shop"`) never
+// touches the inventory at any stage.
+export const isCommitted = (record) => !!record && record.status !== "done" && !!record.committed;
+export const partsFromShelf = (record) => !!record && record.partsFrom !== "shop";
+export function serviceStage(record) {
+  if (!record) return null;
+  if (record.status === "done") return "done";
+  return record.committed ? "scheduled" : "planned";
 }
 
-// What a booked job will need when it's done.
+// What a finished job used from the shelf.
+export function consumedBy(record) {
+  return record && record.status === "done" && partsFromShelf(record) ? partEntries(record.parts) : [];
+}
+
+// What a job not yet done says it will need, wherever the parts come from.
 export function neededBy(record) {
   return record && record.status !== "done" ? partEntries(record.partsNeeded) : [];
 }
 
-// How much of each part booked jobs across the garage have set aside --
-// summed live from the jobs themselves, never kept as a counter of its own.
-// The shelf's `quantity` is the physical count; less this is what's free.
-export function setAsideByPart(services) {
+// What a planned job means to take from the shelf -- still on it.
+export function plannedFor(record) {
+  return record && record.status !== "done" && !record.committed && partsFromShelf(record) ? partEntries(record.partsNeeded) : [];
+}
+
+// What a scheduled job has taken out of the inventory.
+export function committedFor(record) {
+  return isCommitted(record) && partsFromShelf(record) ? partEntries(record.partsNeeded) : [];
+}
+
+const sumByPart = (lists) => {
   const totals = new Map();
-  for (const record of services || []) {
-    for (const used of neededBy(record)) {
-      if (!used.partId) continue;
-      totals.set(used.partId, (totals.get(used.partId) || 0) + (Number(used.quantity) || 0));
-    }
+  for (const used of lists.flat()) {
+    if (!used.partId) continue;
+    totals.set(used.partId, (totals.get(used.partId) || 0) + (Number(used.quantity) || 0));
   }
   return totals;
+};
+
+// How much of each part planned jobs across the garage mean to use. Still on
+// the shelf; less this is what's free to plan with. Summed live from the jobs
+// themselves, never kept as a counter of its own.
+export function setAsideByPart(services) {
+  return sumByPart((services || []).map(plannedFor));
+}
+
+// How much of each part scheduled jobs have taken out of the inventory --
+// already off the shelf count, shown so the count can be explained.
+export function committedByPart(services) {
+  return sumByPart((services || []).map(committedFor));
 }
 
 // What the previous way of counting had already taken off the shelf for

@@ -47,7 +47,7 @@ check("later visits change nothing", now.p1.q === 8 && now.p2.q === 4);
 await page.goto(`${base}?parts`, { waitUntil: "networkidle" });
 await page.waitForTimeout(400);
 const oilRow = await page.locator('.part-row[data-id="p1"]').textContent();
-check("the shelf shows 8 qt, 5 set aside, 3 free", /8 qt/.test(oilRow) && /5 qt set aside for jobs · 3 qt free/.test(oilRow));
+check("the shelf shows 8 qt, 5 set aside, 3 free", /8 qt/.test(oilRow) && /5 planned · 3 qt free/.test(oilRow));
 
 // A part added now starts out counted the new way.
 await page.click("[data-act=add-part]");

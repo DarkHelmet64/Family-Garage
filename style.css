@@ -1445,3 +1445,6 @@ input[type="file"] {
 
 /* Undo on a hand-logged entry in a part's history. */
 .undo-btn { margin-top: 4px; }
+
+/* Which stage a service not yet done is at. */
+.stage-line.scheduled { color: var(--green); font-weight: 600; }

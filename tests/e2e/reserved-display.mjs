@@ -23,13 +23,13 @@ await page.waitForTimeout(400);
 const oilRow = await page.locator('.part-row:has(.row-title-text:text-is("0W-20 oil"))').textContent();
 const oilFigure = await page.locator('.part-row:has(.row-title-text:text-is("0W-20 oil")) .part-qty').textContent();
 check("the bold figure is what's physically on the shelf", oilFigure.trim() === "8 qt");
-check("the line under it splits that into set aside and free", /5 qt set aside for jobs · 3 qt free/.test(oilRow));
+check("the line under it splits that into set aside and free", /5 planned · 3 qt free/.test(oilRow));
 
 const filterRow = await page.locator('.part-row:has(.row-title-text:text-is("Oil filter"))').textContent();
-check("a part reserved by only one job shows that job's amount, not the other part's", /1 each set aside for jobs · 3 each free/.test(filterRow));
+check("a part reserved by only one job shows that job's amount, not the other part's", /1 planned · 3 each free/.test(filterRow));
 
 const coolantRow = await page.locator('.part-row:has(.row-title-text:text-is("Coolant"))').textContent();
-check("a part with nothing scheduled against it has no set-aside line at all", !/set aside/.test(coolantRow));
+check("a part with nothing scheduled against it has no set-aside line at all", !/planned/.test(coolantRow));
 
 report(app.errors);
 await app.close();
