@@ -431,11 +431,14 @@ function renderField(field) {
 // marked. A part can be booked against a vehicle and marked for another
 // afterwards, and dropping it from the list would empty the select and quietly
 // change what a saved record says was used.
+// What's free to book: the shelf less what other booked jobs have set aside,
+// which is why it can read lower than the shelf page. The app works it out
+// (`free`); a catalogue without it falls back to the shelf count.
+const freeOf = (part) => (part.free != null ? Number(part.free) : Number(part.quantity) || 0);
+
 function partOptionsHtml(catalogue, selectedId, vehicleId) {
   const optionHtml = (part) =>
-    // What's free to book: anything already set aside for other jobs is off
-    // this figure, which is why it can read lower than the shelf page.
-    `<option value="${escapeHtml(part.id)}" ${part.id === selectedId ? "selected" : ""}>${escapeHtml(part.name)} (${escapeHtml(String(Math.round((Number(part.quantity) || 0) * 100) / 100))} ${escapeHtml(part.unit || "each")} free)</option>`;
+    `<option value="${escapeHtml(part.id)}" ${part.id === selectedId ? "selected" : ""}>${escapeHtml(part.name)} (${escapeHtml(String(Math.round(freeOf(part) * 100) / 100))} ${escapeHtml(part.unit || "each")} free)</option>`;
 
   const fits = (part) => !(part.fitsVehicleIds || []).length || part.fitsVehicleIds.includes(vehicleId);
   // Tools aren't used up, so there's nothing to book off the shelf for a job.
@@ -581,10 +584,10 @@ function bindPartsField(overlay, field) {
     const part = catalogue.find((candidate) => candidate.id === row.partId);
     if (!part) return null;
     const wanted = toBuyUnits(part, row.quantity);
-    const have = Number(part.quantity) || 0;
+    const have = freeOf(part);
     if (!Number.isFinite(wanted) || wanted <= have) return null;
     const usage = usageUnit(part);
-    return `only ${round2(have * usage.perBuyUnit)} ${usage.unit} on the shelf`;
+    return `only ${round2(have * usage.perBuyUnit)} ${usage.unit} free`;
   };
 
   const render = () => {

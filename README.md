@@ -450,7 +450,7 @@ fresh each time it comes round. This is only ever a default: set it once on
 onto the booked record — no prompt, no extra tap, nothing to remember when
 you're standing at the shelf doing the work. The entry itself never touches
 the shelf; it's the booked job's own copy, made the moment it's added to the
-list, that actually reserves the parts. See [Parts and
+list, that sets the parts aside. See [Parts and
 supplies](#parts-and-supplies) for what that means and when it happens.
 
 ### A job you've never logged
@@ -487,7 +487,7 @@ round, and the service list is what you've actually committed to. You decide
 what you're doing on Saturday, not the interval, so every job can be added; only
 the pressing ones get the green button. A row already on the list says so
 instead of offering to add a second copy. It's one tap, no questions asked —
-whatever the row already needs off the shelf comes with it, reserved from the
+whatever the row already needs off the shelf comes with it, set aside on the
 shelf the moment you tap; see [the service schedule](#the-service-schedule)
 for where that's set.
 
@@ -556,13 +556,13 @@ see [The stock log](#the-stock-log). Brands, categories and vendors you've alrea
 typed are offered back as you type, so "Fram" doesn't become "fram" on the next
 row.
 
-It works like an actual cabinet, not a running tally kept off to the side:
-pick a part for a job anywhere — one you're scheduling, one already booked, or
-one you're marking done — and it comes off the shelf right then, the same as
-if you'd walked over and set it aside for that job. What the shelf says is
-always what's actually still there, spoken for or not, and [the buy
-list](#whats-coming-up) is read straight off that number rather than worked
-out from what any job says it'll need someday.
+It works like an actual cabinet: the count is what's physically on the shelf.
+Booking a job with parts **sets them aside** — they're still on the shelf, just
+spoken for — and they come off when the job is marked done, the moment they'd
+actually go into the car. What's **free** is the shelf less everything booked
+jobs have set aside, and that's what the running-low flag and [the buy
+list](#whats-coming-up) go by, so a job booked months out still prompts a
+restock in time.
 
 The bold figure on each row is what's **physically on the shelf**. When some
 of it is set aside for scheduled jobs, the line under it says how it splits —
@@ -648,10 +648,10 @@ a count that's drifted can be traced instead of just overwritten:
   jobs) and logs the difference. Editing a part no longer has an **On the
   shelf** box to type over; the count only moves through Use, purchases,
   recounts and jobs.
-- Booking parts onto a job, changing how many, or deleting the job logs an
-  entry naming the job and vehicle. Finishing it logs **Used on** that job
-  with the amount used — once, and without moving the count again, since the
-  parts came off when it was booked.
+- Finishing a job takes its parts off and logs **Used on** that job with the
+  amount used. Changing what a finished job used logs the difference, and
+  deleting it logs the parts going back. Booking a job only sets parts aside,
+  which moves nothing, so it isn't logged.
 - A Use, recount or starting count logged by mistake can be undone from the
   part's history (**Undo** on its row): the entry goes, and the count moves
   back by what it moved.
@@ -663,13 +663,22 @@ shelf page's bold number.
 The log lives alongside purchases in Firestore, so the rules you've already
 published cover it; nothing to republish.
 
+**Moving from the old way of counting.** Until this version, booking a job
+took its parts off the count straight away, so a part's count was what was
+free rather than what was on the shelf. The first time the app opens after
+updating, it moves each part over once: whatever booked jobs had taken goes
+back on, so the count matches the shelf again, and the part is marked as
+moved so it can never be added back twice (even with two phones open at
+once). It needs a connection to do that; until it has one, jobs booked the
+old way are still treated the old way, so nothing is ever taken off twice.
+
 ### A part's history
 
 Tapping a part row still opens it for editing, exactly as it always has.
 Inside that sheet, **View purchase & usage history** opens a read-only
 rundown of everywhere it's been: every [logged purchase](#purchases) of it,
 newest first, every Use and recount, and every service across the whole
-garage that's used or reserved it — done or still scheduled, each naming its
+garage that's used it or set it aside — done or still booked, each naming its
 own job and vehicle.
 Nothing in it is editable, and closing it leaves the edit sheet underneath
 exactly as you left it, mid-edit or not.
@@ -694,18 +703,19 @@ quietly change what the record says was used.
 
 Every parts picker in the app — scheduling a job, editing one already booked,
 or the completed-service sheet's **Parts used** — works the same way: pick an
-item and how many, and it comes off the shelf the moment you save, not later.
-The option text shows what's there, with a warning under any row asking for
-more than there is.
+item and how many. The option text shows what's **free**, with a warning under
+any row asking for more than that. On a booked job the parts are set aside;
+on a finished one they come off the shelf when you save.
 
-Edits move the shelf by the *difference*, not by the whole amount again — change
-5 quarts to 6 and one more quart comes off; change it back down and that quart
-returns. Deleting a job, booked or already done, puts back whatever it had
-reserved. Quantities change by an atomic increment rather than by writing a
-number worked out a moment earlier, so two phones logging service at once can't
-undo each other's arithmetic.
+Editing a finished job moves the shelf by the *difference*, not by the whole
+amount again — change 5 quarts to 6 and one more quart comes off; change it
+back down and that quart returns. Deleting a finished job puts its parts back;
+deleting a booked one changes nothing on the shelf, since nothing had come
+off. Quantities change by an atomic increment rather than by writing a number
+worked out a moment earlier, so two phones logging service at once can't undo
+each other's arithmetic.
 
-Booking out more than you had leaves a negative count. That's kept rather than
+Using more than you had leaves a negative count. That's kept rather than
 quietly clamped — it means the count was wrong, and the row says so — and
 **Recount** puts it right, with the correction logged.
 
@@ -771,19 +781,18 @@ they always did, and so do records written before any of this existed.
 ### Booking a job's parts ahead of time
 
 The scheduled-service sheet has **Parts needed** too — the same picker, the
-same behavior: pick what the job will take, and it's reserved off the shelf
-the moment you save, same as marking something done. The job then shows what
-it's reserved in the service list, in amber if the shelf is now running low
-on any of it, and **Mark done** starts from that same list, since it's
-already been taken off the shelf — change what's actually used there and only
-the difference moves either way.
+same behavior: pick what the job will take, and it's set aside on the shelf
+when you save. The job then shows what it needs in the service list, in amber
+if that part is running low once everything set aside is counted, and **Mark
+done** starts from that same list — save it and those parts come off the
+shelf, adjusted for whatever you actually used.
 
 A [schedule entry](#the-service-schedule) — the recurring rule itself, not a
 booked job — can carry its own **Parts needed** too, but that one's only ever
 a default. It never touches the shelf on its own; it copies onto a job's own
 list the moment **Add to list** books it. Change the parts on the entry
 afterwards and it's the default for the *next* time that job comes round — a
-job already booked keeps whatever it already reserved, unless you open that
+job already booked keeps whatever it already set aside, unless you open that
 job itself and change its own list.
 
 ## What's coming up
@@ -852,10 +861,10 @@ no vendor set only shows under **All** — there's no store to file it under.
 With everything from a single vendor, or nothing that names one at all, there's
 nothing to filter and no chips appear.
 
-**To buy** doesn't care what any job is due for, or when — a part reserved
+**To buy** doesn't care what any job is due for, or when — a part set aside
 for something eight months out counts exactly the same as one for tomorrow,
-because [reserving it already took it off the
-shelf](#parts-and-supplies). It shows whenever there's a shelf to speak of,
+because it goes by [what's free](#parts-and-supplies): the shelf less
+everything booked jobs have set aside. It shows whenever there's a shelf to speak of,
 in one of two states: what's short, or "everything on the shelf is at or
 above what you keep on hand" once nothing is. With no parts tracked on the
 shelf at all, it doesn't appear — there's nothing yet to check.

@@ -18,6 +18,7 @@ import {
   increment,
   query,
   where,
+  runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -67,8 +68,11 @@ import {
   upcomingWork,
   shelfShortages,
   shortageVendors,
-  currentlyReserved,
-  reservedByPart,
+  consumedBy,
+  neededBy,
+  setAsideByPart,
+  legacyReservedByPart,
+  freeQuantity,
   serviceNameReport,
   serviceNameSuggestions,
   defaultPartsFor,
@@ -1007,15 +1011,9 @@ function mountComingUp(vehiclesPromise) {
   loadGarage(vehiclesPromise, { lean: true })
     .then(async (loaded) => {
       Object.assign(state, loaded, { loaded: true });
-      // Catches up anything booked before parts started reserving at
-      // assignment time -- see migratePartsReservations. Only ever touches a
-      // record once, so this is cheap and harmless on every visit after the
-      // first too.
-      const touched = await migratePartsReservations(loaded.vehicles).catch((err) => {
-        console.warn("Couldn't sweep existing parts reservations", err);
-        return 0;
-      });
-      if (touched) {
+      // The one-time move to counting what's physically on the shelf, if this
+      // garage hasn't made it yet -- the shelf is re-read if it changed.
+      if (await ensurePhysicalStock({ changed: true })) {
         const partSnap = await getDocs(collection(db, "parts"));
         state.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       }
@@ -1029,36 +1027,91 @@ function mountComingUp(vehiclesPromise) {
     });
 }
 
-// One-time catch-up for records booked before parts started reserving off
-// the shelf the moment they're assigned, rather than only once a job is
-// marked done: anything still open with a parts list that's never actually
-// been charged to the shelf gets swept in here. Marking each record as it's
-// swept -- `reserved: true`, the same flag every other write already sets --
-// is what makes this safe to run on every load rather than needing some
-// separate "has this already happened" flag of its own: a record already
-// marked simply has nothing left for this to do, so a second pass (or a
-// second device running it at the same moment) costs a few reads and writes
-// nothing.
-async function migratePartsReservations(vehicles) {
-  let touched = 0;
-  for (const vehicle of vehicles) {
-    for (const service of vehicle.services || []) {
-      if (service.status === "done" || service.reserved) continue;
-      const needed = service.partsNeeded || [];
-      // The shelf is adjusted before the record is marked reserved, not
-      // after -- reserved:true is what tells every future sweep (and
-      // currentlyReserved() everywhere else) this already happened, so
-      // writing that first and the shelf second would leave it permanently
-      // unreserved-but-marked-reserved if the two calls were ever split by
-      // a lost connection or a closed tab in between.
-      if (needed.length) {
-        await applyPartUsage([], needed, { vehicleId: vehicle.id, title: service.title });
-        touched += 1;
-      }
-      await updateDoc(doc(db, "vehicles", vehicle.id, "services", service.id), { reserved: true });
-    }
+// ---------------------------------------------------------------------------
+// Counting what's physically on the shelf
+//
+// A part's `quantity` is what's physically on the shelf. Booking a job only
+// sets its parts aside (see setAsideByPart); they come off the shelf when the
+// job is done, and "free" is worked out as the shelf less what's set aside.
+//
+// Until this, booking a job took its parts off the shelf straight away, so a
+// part's `quantity` was what was free. The move is made once per part, in a
+// transaction, and stamped `stockModel: 2`: what booked jobs had already
+// taken (those marked `reserved`) goes back on, and a second device making
+// the same move at the same moment finds the stamp and leaves it alone.
+// ---------------------------------------------------------------------------
+
+const PHYSICAL_STOCK = 2;
+let physicalStockMove = null;
+let physicalStockDone = false;
+
+// Resolves to whether every part now counts what's on the shelf. With
+// `changed: true`, to whether this call changed any count instead. Safe to
+// call anywhere, as often as wanted: the work happens once per page.
+async function ensurePhysicalStock({ changed = false } = {}) {
+  if (!physicalStockMove) {
+    physicalStockMove = movePartsToPhysicalStock().catch((err) => {
+      // Offline, most likely: transactions need the server. Tried again on
+      // the next call; until then, see takenFor.
+      console.warn("Couldn't move the shelf to counting what's physically there yet", err);
+      physicalStockMove = null;
+      return { done: false, changed: false };
+    });
   }
-  return touched;
+  const result = await physicalStockMove;
+  physicalStockDone = result.done;
+  return changed ? result.changed : result.done;
+}
+
+async function movePartsToPhysicalStock() {
+  const partSnap = await getDocs(collection(db, "parts"));
+  const pending = partSnap.docs.filter((d) => !(Number(d.data().stockModel) >= PHYSICAL_STOCK));
+  if (!pending.length) return { done: true, changed: false };
+  const taken = legacyReservedByPart(await getBookedServices());
+  let changed = false;
+  for (const partDoc of pending) {
+    const ref = doc(db, "parts", partDoc.id);
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const data = snap.exists() ? snap.data() : null;
+      if (!data || Number(data.stockModel) >= PHYSICAL_STOCK) return;
+      const back = taken.get(partDoc.id) || 0;
+      if (back) changed = true;
+      tx.update(ref, { quantity: (Number(data.quantity) || 0) + back, stockModel: PHYSICAL_STOCK });
+    });
+  }
+  return { done: true, changed };
+}
+
+// What a record has taken off the shelf, as far as moving the shelf for it
+// goes: a finished job's parts. A booked job has taken nothing -- unless the
+// shelf hasn't made the move to physical counting yet (offline, say), when a
+// job booked the old way (`reserved`) still had its parts taken at booking.
+function takenFor(record) {
+  if (!record) return [];
+  if (record.status === "done") return consumedBy(record);
+  return !physicalStockDone && record.reserved ? neededBy(record) : [];
+}
+
+// What booked jobs have set aside, on a vehicle's own page: its own jobs,
+// live, plus every other vehicle's, read once when the page opens.
+function vehicleSetAside(state) {
+  return setAsideByPart([...(state.otherBooked || []), ...(state.services || [])]);
+}
+
+// The shelf as a service sheet's parts picker sees it: each part with what's
+// free to put on this record -- the shelf less what booked jobs have set
+// aside, giving back whatever this record itself already holds, so editing a
+// job doesn't count its own parts against it.
+function partsCatalogue(state, ...records) {
+  const setAside = vehicleSetAside(state);
+  const own = new Map();
+  for (const used of records.flatMap((record) => [...neededBy(record), ...consumedBy(record)])) {
+    if (used.partId) own.set(used.partId, (own.get(used.partId) || 0) + (Number(used.quantity) || 0));
+  }
+  // A booked record's own share is in setAside already; a finished one's
+  // came off the shelf, so both are added back the same way.
+  return (state.parts || []).map((part) => ({ ...part, free: freeQuantity(part, setAside) + (own.get(part.id) || 0) }));
 }
 
 // Everything the coming-up section needs, in one pass. `vehiclesPromise`,
@@ -1229,11 +1282,12 @@ function renderComingUp(state) {
   const today = new Date();
   const { overdue, soon } = upcomingWork(state.vehicles, { today });
 
-  // A straight read of the shelf, not the jobs -- a part comes off it the
-  // moment it's assigned to any job, so what's left already accounts for
-  // everything already spoken for, whether that job is due today or next
-  // year. Nothing to check once there's no shelf to speak of.
-  const shortages = state.parts.length ? shelfShortages(state.parts) : [];
+  // What's free on the shelf: the physical count less what every booked job
+  // has set aside, whether that job is due today or next year -- so a job on
+  // the calendar prompts a restock before it's done. Nothing to check once
+  // there's no shelf to speak of.
+  const setAside = setAsideByPart(state.vehicles.flatMap((vehicle) => vehicle.services || []));
+  const shortages = state.parts.length ? shelfShortages(state.parts, setAside) : [];
   const vendors = shortageVendors(shortages);
   // A filter picked before the shelf changed underneath it (restocked,
   // vendor cleared) just quietly falls back to everything rather than
@@ -1482,12 +1536,13 @@ function renderPartsView() {
   // What's set aside for scheduled jobs, across every vehicle in one
   // collection-group query. Only needed for that breakdown -- the shelf
   // itself, same as the vehicle list above, renders fine without it.
+  ensurePhysicalStock();
   watchScheduledServices(
     (services) => {
       // A bad record here only costs the "set aside" breakdown, never the
       // shelf itself.
       try {
-        state.reserved = reservedByPart(services);
+        state.reserved = setAsideByPart(services);
       } catch (err) {
         console.warn("Couldn't work out what's reserved across the garage", err);
         state.reserved = new Map();
@@ -1512,11 +1567,6 @@ function renderPartsView() {
     (snap) => {
       state.parts = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       state.parts.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
-
-      const low = state.parts.filter(isLowStock);
-      document.getElementById("parts-intro").textContent = state.parts.length
-        ? `${state.parts.length} item${state.parts.length === 1 ? "" : "s"} on the shelf${low.length ? ` · ${low.length} running low` : ""}.`
-        : "";
 
       draw();
     },
@@ -1582,6 +1632,12 @@ function usedValues(parts, key) {
 // categorised reads exactly as it always did, one flat list.
 function drawParts(listEl, state) {
   drawShelfTools(state);
+  // Running low counts what booked jobs have set aside, so it's worked out
+  // again whenever either the shelf or the jobs change.
+  const low = state.parts.filter((part) => isLowStock(part, state.reserved));
+  document.getElementById("parts-intro").textContent = state.parts.length
+    ? `${state.parts.length} item${state.parts.length === 1 ? "" : "s"} on the shelf${low.length ? ` · ${low.length} running low` : ""}.`
+    : "";
   if (!state.parts.length) {
     listEl.innerHTML = `<p class="empty small">Nothing on the shelf yet. Add the oil, filters and blades you keep
       around, and they can be booked against a service — which takes them back off the shelf.</p>`;
@@ -1662,15 +1718,14 @@ function formatQuantity(part, quantity = Number(part.quantity) || 0) {
   return perBuyUnit !== 1 ? `${base} · ${roundQty(quantity * perBuyUnit)} ${useIn}` : base;
 }
 
-// The bold figure is what's physically on the shelf. The stored `quantity`
-// is what's free -- a job's parts come off it the moment the job is
-// scheduled, which is what keeps the buy list and the low-stock flag honest --
-// so anything set aside is added back for the headline, and this line says
-// how it splits. On its own line rather than packed into the bold figure,
+// The bold figure is what's physically on the shelf -- the stored
+// `quantity`. Booked jobs only set parts aside, so this line says how much of
+// it they have and what's free, which is what the running-low flag and the
+// buy list go by. On its own line rather than packed into the bold figure,
 // which needs to stay short enough not to wrap oddly on a narrow phone.
 function reservedLineHtml(part, reserved) {
   if (!reserved) return "";
-  const free = roundQty(Number(part.quantity) || 0);
+  const free = roundQty((Number(part.quantity) || 0) - reserved);
   const setAside = roundQty(reserved);
   return `<span class="row-meta">${escapeHtml(
     `${setAside} ${unitText(setAside, part.unit)} set aside for jobs · ${free} ${unitText(free, part.unit)} free`
@@ -1706,9 +1761,9 @@ function historyLineHtml(entries) {
 }
 
 function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent = []) {
-  const low = isLowStock(part);
+  const low = isLowStock(part, reservedByPartId);
   const reserved = reservedByPartId.get(part.id) || 0;
-  // Booking out more than the shelf held leaves a negative count. That's kept
+  // Using more than the shelf held leaves a negative count. That's kept
   // rather than clamped -- it means the count was wrong, and hiding it would
   // lose the only evidence of that -- but it's shown as a discrepancy, not as
   // "running low".
@@ -1742,9 +1797,9 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
         ${historyLineHtml(recent)}
       </div>
       <div class="row-side">
-        <span class="part-qty ${negative ? "negative" : low ? "low" : ""}">${escapeHtml(formatQuantity(part, (Number(part.quantity) || 0) + reserved))}</span>
+        <span class="part-qty ${negative ? "negative" : low ? "low" : ""}">${escapeHtml(formatQuantity(part))}</span>
         ${reservedLineHtml(part, reserved)}
-        ${negative ? `<span class="row-meta">more set aside than the shelf holds — worth a recount</span>` : ""}
+        ${negative ? `<span class="row-meta">below zero — worth a recount</span>` : ""}
         <div class="row-actions">
           <button class="ghost use-btn" data-act="use-part" data-id="${part.id}" title="Log what you used">Use</button>
           <button class="ghost" data-act="log-purchase" data-id="${part.id}" title="Log a purchase">🧾</button>
@@ -2013,11 +2068,10 @@ async function openRecountForm(part, state) {
 
 const roundQty = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
-// What's physically on the shelf: the stored quantity is what's free, since
-// booking a part onto a scheduled job takes it off straight away, so anything
-// set aside is added back.
-function physicalQuantity(part, state) {
-  return (Number(part.quantity) || 0) + ((state.reserved && state.reserved.get(part.id)) || 0);
+// What's physically on the shelf: the stored count. (`state` is unused now
+// that booked jobs no longer take parts off; kept so callers read the same.)
+function physicalQuantity(part, _state) {
+  return Number(part.quantity) || 0;
 }
 
 // Which job a part on a service went on. A visit covering several jobs
@@ -2113,15 +2167,14 @@ async function openPartHistory(part, state) {
   // below, which reads them from the service records themselves.
   const adjusted = entries.filter((entry) => !isPurchase(entry) && entry.kind !== "job");
 
-  // The same question currentlyReserved always answers: what's actually been
-  // taken off the shelf for this record, not just what it lists -- a
-  // scheduled job that's never actually been swept for reservation (see
-  // currentlyReserved's own note) hasn't really claimed anything yet, so it
-  // doesn't belong here either.
+  // Every job that's used this part (a finished one) or has it set aside (a
+  // booked one), each naming its job and vehicle.
   const vehicleName = (id) => state.vehicles.find((vehicle) => vehicle.id === id)?.name || "a vehicle since removed";
   const usedOn = servicesSnap.docs
     .map((d) => ({ vehicleId: d.ref.path.split("/")[1], ...d.data() }))
-    .flatMap((service) => currentlyReserved(service).filter((used) => used.partId === part.id).map((used) => ({ service, used })))
+    .flatMap((service) =>
+      [...consumedBy(service), ...neededBy(service)].filter((used) => used.partId === part.id).map((used) => ({ service, used }))
+    )
     .sort((a, b) =>
       String(b.service.servicedOn || b.service.dueOn || "").localeCompare(String(a.service.servicedOn || a.service.dueOn || ""))
     );
@@ -2162,7 +2215,7 @@ async function openPartHistory(part, state) {
         <div class="row-main">
           <span class="row-title-text">${escapeHtml(jobForPart(service, used))}</span>
           <span class="row-meta">${escapeHtml(vehicleName(service.vehicleId))}${when ? ` · ${escapeHtml(formatISO(when))}` : ""} · ${
-            done ? "used" : "reserved"
+            done ? "used" : "set aside"
           }</span>
         </div>
         <div class="row-side"><span class="part-qty">${escapeHtml(String(used.quantity))} ${escapeHtml(used.unit || part.unit || "each")}</span></div>
@@ -2522,7 +2575,12 @@ async function openPartForm(existing, state) {
     await updateDoc(doc(db, "parts", existing.id), payload);
   } else {
     const quantity = kind !== "tool" && values.quantity ? Number(values.quantity) : 0;
-    const ref = await addDoc(collection(db, "parts"), { ...payload, quantity, createdAt: serverTimestamp() });
+    const ref = await addDoc(collection(db, "parts"), {
+      ...payload,
+      quantity,
+      stockModel: PHYSICAL_STOCK,
+      createdAt: serverTimestamp(),
+    });
     // What was already on hand is logged as a starting count, not a purchase:
     // it may have been bought years ago, and the purchase log is what was
     // spent. Logged without a second shelf adjustment, since addDoc above
@@ -2768,18 +2826,20 @@ function renderVehicleView(id) {
     state.services = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     repairDerivedTitles(id, state.services);
     render();
-    // Catches up this vehicle if it's opened directly (a QR code, a bookmark)
-    // without ever passing through the garage screen, where this otherwise
-    // runs first. Guarded so a page left open a while doesn't re-sweep on
-    // every services update -- migratePartsReservations is itself safe to
-    // call again, but there's no reason to. Any shelf change it makes
-    // reaches this page through the parts listener already running below,
-    // same as any other live update while the page is open.
+    // Opened directly (a QR code, a bookmark) without passing through the
+    // garage screen: the shelf makes its move to physical counting here
+    // instead, and what other vehicles' booked jobs have set aside is read
+    // once, for what's free. Any count it changes reaches this page through
+    // the parts listener below, like any other live update.
     if (!state.swept) {
       state.swept = true;
-      migratePartsReservations([{ id, services: state.services }]).catch((err) =>
-        console.warn("Couldn't sweep existing parts reservations", err)
-      );
+      ensurePhysicalStock();
+      getBookedServices()
+        .then((booked) => {
+          state.otherBooked = booked.filter((service) => service.vehicleId !== id);
+          render();
+        })
+        .catch((err) => console.warn("Couldn't read what other vehicles have set aside", err));
     }
   });
 
@@ -2810,7 +2870,7 @@ function vehicleBodyHtml(state) {
   const { vehicle } = state;
   const { entries, summary } = computeFuelStats(state.fillups);
   const odometerMiles = currentOdometer(vehicle, state.fillups, state.services);
-  const ctx = { odometerMiles, today: new Date(), parts: state.parts || [] };
+  const ctx = { odometerMiles, today: new Date(), parts: state.parts || [], setAside: vehicleSetAside(state) };
 
   const open = openServices(state.services, ctx);
   const history = state.services
@@ -2983,7 +3043,7 @@ function serviceRowHtml(service, ctx) {
         <span class="row-meta">${escapeHtml(dueSummary(service, ctx.odometerMiles))}</span>
         ${service.shop ? `<span class="row-meta">${escapeHtml(service.shop)}</span>` : ""}
         ${service.notes ? `<span class="row-note">${escapeHtml(service.notes)}</span>` : ""}
-        ${partsNeededHtml(service, ctx.parts)}
+        ${partsNeededHtml(service, ctx.parts, ctx.setAside)}
         ${photoTagHtml(service)}
       </div>
       <div class="row-side">
@@ -3125,17 +3185,17 @@ const partsSummary = (parts) =>
     })
     .join(", ");
 
-// What a job has reserved off the shelf. Since assigning it already took it
-// off, "short" now means the shelf itself is running low on that part -- the
-// same check the shelf page and the buy list use -- not whether there was
-// enough for this one job in isolation.
-function partsNeededHtml(service, parts = []) {
+// What a job has set aside on the shelf. "Short" means the part is running
+// low once every booked job's share is counted -- the same check the shelf
+// page and the buy list use -- not whether there's enough for this one job
+// in isolation.
+function partsNeededHtml(service, parts = [], setAside = null) {
   const needed = service.partsNeeded || [];
   if (!needed.length) return "";
 
   const short = needed.filter((want) => {
     const part = parts.find((candidate) => candidate.id === want.partId);
-    return part && isLowStock(part);
+    return part && isLowStock(part, setAside);
   });
 
   return `<span class="row-meta parts-line${short.length ? " short" : ""}">Needs ${escapeHtml(partsSummary(needed))}${
@@ -3613,7 +3673,7 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
         label: "Parts needed (optional)",
         type: "parts",
         value: existing?.partsNeeded || [],
-        catalogue: state.parts || [],
+        catalogue: partsCatalogue(state, existing),
         vehicleId: state.id,
         // Several jobs booked at once: each part says which one it's for.
         appliesTo: existing ? undefined : "titles",
@@ -3648,19 +3708,20 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
 
   if (existing) {
     const partsNeeded = values.partsNeeded || [];
-    // Reserving more takes the difference off the shelf; reserving less puts
-    // it back -- the same delta the shelf would move if you'd counted the
-    // parts out by hand. A record that's never actually been charged yet
-    // (from before this reserved at assignment time) starts from nothing, so
-    // touching it here is also what finally reserves it.
-    const before = currentlyReserved(existing);
+    // A booked job only sets its parts aside: nothing on the shelf moves
+    // until it's done. Only a job booked the old way, on a shelf that hasn't
+    // yet moved to physical counting, still had its parts taken at booking,
+    // and so moves the shelf by the difference here (see takenFor).
+    await ensurePhysicalStock();
+    const before = takenFor(existing);
+    const stillOld = before.length > 0;
     await updateDoc(doc(db, "vehicles", state.id, "services", existing.id), {
       ...shared,
       title: values.title,
       partsNeeded,
-      reserved: true,
+      reserved: stillOld,
     });
-    await applyPartUsage(before, partsNeeded, { vehicleId: state.id, title: values.title });
+    if (stillOld) await applyPartUsage(before, partsNeeded, { vehicleId: state.id, title: values.title });
     showToast("Service updated");
   } else {
     const titles = (values.titles || []).map((item) => item.title).filter(Boolean);
@@ -3678,7 +3739,6 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
           ...shared,
           title,
           partsNeeded: partsFor(title, index),
-          reserved: true,
           servicedOn: null,
           odometerMiles: null,
           costCents: null,
@@ -3689,10 +3749,6 @@ async function openScheduleServiceForm(state, existing, odometerMiles) {
         })
       )
     );
-    for (const [index, title] of titles.entries()) {
-      const parts = partsFor(title, index);
-      if (parts.length) await applyPartUsage([], parts, { vehicleId: state.id, title });
-    }
     showToast(titles.length > 1 ? `${titles.length} services scheduled` : "Service scheduled");
   }
   await recomputeSummary(state.id);
@@ -3823,7 +3879,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
             (completing && existing ? existing.partsNeeded : null) ||
             (folding ? partsNeededAcross(folding) : null) ||
             [],
-        catalogue: state.parts || [],
+        // The jobs being logged here have their own parts set aside; those
+        // count as available to this visit, not against it.
+        catalogue: partsCatalogue(state, existing, ...(folding || []), ...(combining || [])),
         vehicleId: state.id,
         // What the shelf says these cost can be dropped onto one of the jobs
         // above, so the receipt doesn't have to be added up by hand.
@@ -3925,9 +3983,12 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
   // writing those first and the shelf second would leave it saying so
   // without it being true if the two calls were ever split by a lost
   // connection or a closed tab in between.
+  // Settled first, so a job finished while the shelf is still making its move
+  // to physical counting can't have its parts handed back by that move too.
+  await ensurePhysicalStock();
   const partsBefore = combining
     ? [...(existing?.parts || []), ...combining.flatMap((record) => record.parts || [])]
-    : currentlyReserved(existing);
+    : takenFor(existing);
   // The shelf moves here without logging each step: what the log should say
   // about a finished visit is what it used, which is written once below,
   // after any folded-in jobs have handed back what they had set aside.
@@ -3964,8 +4025,10 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     // Each one had already reserved its own parts when it was booked --
     // releasing that here, per record, is what the combined deduction above
     // is actually being weighed against.
-    handedBack.push(...currentlyReserved(record));
-    await applyPartUsage(currentlyReserved(record), [], { quiet: true });
+    // Nothing, normally: a booked job's parts were only set aside. See
+    // takenFor for the one case where booking took them.
+    handedBack.push(...takenFor(record));
+    await applyPartUsage(takenFor(record), [], { quiet: true });
     await deleteServicePhotos(state.id, record.id);
     await deleteDoc(doc(db, "vehicles", state.id, "services", record.id));
   }
@@ -4065,7 +4128,8 @@ async function deleteService(state, id) {
   const removed = state.services.find((service) => service.id === id);
   // Whatever it took off the shelf goes back on -- a done record's actual
   // usage, or a still-open one's reservation, whichever this one has.
-  await applyPartUsage(currentlyReserved(removed), [], { vehicleId: state.id, title: removed.title });
+  await ensurePhysicalStock();
+  await applyPartUsage(takenFor(removed), [], { vehicleId: state.id, title: removed.title });
   await deleteServicePhotos(state.id, id);
   await deleteDoc(doc(db, "vehicles", state.id, "services", id));
   await recomputeSummary(state.id);
@@ -4377,9 +4441,9 @@ async function openPlanForm(state, existing) {
         label: "Parts needed (optional)",
         type: "parts",
         value: existing?.partsNeeded || [],
-        catalogue: state.parts || [],
+        catalogue: partsCatalogue(state),
         vehicleId: state.id,
-        hint: "What this job uses every time it comes round. Add to list carries this over onto the booked job, which is what actually reserves it off the shelf — setting it here doesn't.",
+        hint: "What this job uses every time it comes round. Add to list carries this over onto the booked job, which sets it aside on the shelf — setting it here doesn't.",
       },
     ],
     submitLabel: existing ? "Save changes" : "Add it",
@@ -4440,7 +4504,6 @@ async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [] 
     repeatMiles: entry.everyMiles ?? null,
     repeatMonths: entry.everyMonths ?? null,
     partsNeeded,
-    reserved: true,
   };
 
   const added = await addDoc(collection(db, "vehicles", vehicleId, "services"), {
@@ -4448,8 +4511,7 @@ async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [] 
     createdAt: serverTimestamp(),
   });
   // The schedule entry's parts list is only a default until this moment --
-  // booking the job is what actually reserves it off the shelf.
-  await applyPartUsage([], partsNeeded, { vehicleId, title: entry.title });
+  // booking the job is what sets those parts aside.
   await recomputeSummary(vehicleId);
   showToast(`${entry.title} added to the service list`);
   return { id: added.id, ...payload };

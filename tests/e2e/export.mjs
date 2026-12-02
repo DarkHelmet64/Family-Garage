@@ -12,6 +12,14 @@ const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..",
 const app = await launchApp(FIXTURE, { acceptDownloads: true });
 const { page, base } = app;
 
+// Log something first, so the export has a real timestamp written by the
+// app to check, not only the fixture's seed data.
+await page.goto(`${base}?parts`, { waitUntil: "networkidle" });
+await page.click('[data-act="use-part"][data-id="p2"]');
+await page.waitForSelector(".modal");
+await page.click('.modal button:text-is("Log it")');
+await page.waitForTimeout(300);
+
 await page.goto(base, { waitUntil: "networkidle" });
 await page.waitForSelector(".vehicle-row");
 await page.waitForTimeout(300);

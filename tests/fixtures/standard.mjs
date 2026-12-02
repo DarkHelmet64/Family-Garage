@@ -175,7 +175,19 @@ const notify = () =>
 // sees it.
 const STORAGE_KEY = "family-garage-test-standard";
 const saved = typeof sessionStorage !== "undefined" ? sessionStorage.getItem(STORAGE_KEY) : null;
-const store = saved ? JSON.parse(saved) : DATA;
+// A Timestamp keeps its moment as __ts, so one that went through
+// sessionStorage (and lost its toDate method to JSON) comes back as a
+// Timestamp again rather than an empty object.
+const timestamp = (iso) => ({ __ts: iso, toDate: () => new Date(iso) });
+const revive = (value) => {
+  if (Array.isArray(value)) return value.map(revive);
+  if (value && typeof value === "object") {
+    if (typeof value.__ts === "string") return timestamp(value.__ts);
+    for (const key of Object.keys(value)) value[key] = revive(value[key]);
+  }
+  return value;
+};
+const store = saved ? revive(JSON.parse(saved)) : DATA;
 const persist = () => {
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(store));
@@ -281,7 +293,7 @@ export const deleteDoc = async (ref) => {
 };
 // A real Firestore Timestamp has a toDate() method; anything reading one
 // back (export, mainly) should see exactly that shape, not a bare null.
-export const serverTimestamp = () => ({ toDate: () => new Date() });
+export const serverTimestamp = () => timestamp(new Date().toISOString());
 export const increment = (n) => ({ __inc: n });
 export const writeBatch = () => {
   const ops = [];
@@ -309,4 +321,19 @@ export const writeBatch = () => {
       notify();
     },
   };
+};
+
+// Just enough of runTransaction for the app's own use: reads go through
+// getDoc, and the writes queued with update land together once the
+// function returns, the same order Firestore would apply them.
+export const runTransaction = async (_db, fn) => {
+  // Transactions need the server; a test can set this to be offline.
+  if (typeof window !== "undefined" && window.__offline) throw new Error("Failed to get document because the client is offline.");
+  const writes = [];
+  const result = await fn({
+    get: (ref) => getDoc(ref),
+    update: (ref, patch) => writes.push(() => updateDoc(ref, patch)),
+  });
+  for (const write of writes) await write();
+  return result;
 };

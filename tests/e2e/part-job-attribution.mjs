@@ -53,6 +53,7 @@ const filterHistory = await historyOf("p2");
 check("a part's history names the job it went on", /Wiper blades/.test(filterHistory) && !/Brake pads/.test(filterHistory));
 
 // 3. Scheduling two jobs at once: each part goes on the job picked for it.
+const filtersBefore = await page.evaluate(() => window.__db.parts.find((p) => p.id === "p2").quantity);
 await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
 await page.waitForSelector(".hero-figure");
 await page.click("[data-act=log-service]");
@@ -73,8 +74,10 @@ check(
   "scheduling several jobs books each part onto the job picked for it",
   airFilter?.partsNeeded?.some((p) => p.partId === "p2") && !(oilChange?.partsNeeded || []).length
 );
-const logged = await page.evaluate(() => window.__db.purchases.filter((e) => e.kind === "job" && e.vehicleId === "v2"));
-check("…and the stock log names that job", logged.length === 1 && logged[0].serviceTitle === "Engine air filter");
+check(
+  "…and booking it doesn't move the shelf -- the parts are only set aside",
+  (await page.evaluate(() => window.__db.parts.find((p) => p.id === "p2").quantity)) === filtersBefore
+);
 
 report(app.errors);
 await app.close();

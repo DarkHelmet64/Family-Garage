@@ -1,7 +1,8 @@
 // Every change to the shelf leaves a dated log entry saying what moved it:
 // Use (straight off the shelf, no service record needed), Recount (what's
 // physically there, with the difference logged rather than typed over), and
-// parts booked onto a job. Editing a part no longer touches its count at all.
+// a job's parts when it's done. Booking a job only sets parts aside, which
+// moves nothing and logs nothing. Editing a part never touches its count.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchApp, check, report } from "../helpers/serve.mjs";
@@ -13,12 +14,11 @@ const { page, base } = app;
 const part = (id) => page.evaluate((id) => window.__db.parts.find((p) => p.id === id), id);
 const entries = () => page.evaluate(() => window.__db.purchases);
 
-// The garage screen sweeps b1/b2's parts onto their scheduled jobs (5 qt of
-// oil, 1 filter) -- the realistic starting point, with something set aside.
+// b1/b2 are booked with 5 qt of oil and a filter set aside -- the realistic
+// starting point. Setting parts aside isn't a change to the shelf.
 await page.goto(base, { waitUntil: "networkidle" });
 await page.waitForTimeout(600);
-const jobEntries = (await entries()).filter((e) => e.kind === "job");
-check("booking parts onto a job logs where they went", jobEntries.some((e) => e.partId === "p1" && e.change === -2 && e.serviceTitle && e.vehicleId === "v1"));
+check("a booked job's parts aren't logged as taken", !(await entries()).some((e) => e.kind === "job"));
 
 await page.goto(`${base}?parts`, { waitUntil: "networkidle" });
 await page.waitForSelector("[data-act=add-part]");
@@ -41,19 +41,19 @@ check(
 );
 
 // 2. Recount counts what's physically there, set-aside parts included.
-const oilBefore = (await part("p1")).quantity; // free: 8 - 5 set aside
+const oilBefore = (await part("p1")).quantity; // 8 on the shelf, 5 of it set aside
 await page.click('.part-row[data-id="p1"]');
 await page.waitForSelector(".modal");
 check("editing a part no longer offers to type over its count", (await page.locator(".modal #field-quantity").count()) === 0);
 await page.click('.modal button:text-is("Recount what\'s on the shelf")');
 await page.waitForSelector('.modal:has-text("Recount 0W-20 oil")');
-check("Recount starts from what's physically on the shelf", (await page.inputValue("#field-counted")) === String(oilBefore + 5));
-await page.fill("#field-counted", String(oilBefore + 5 - 1));
+check("Recount starts from what's physically on the shelf", (await page.inputValue("#field-counted")) === String(oilBefore));
+await page.fill("#field-counted", String(oilBefore - 1));
 await page.click('.modal button:text-is("Save count")');
 await page.waitForTimeout(300);
 check("Recount moves the shelf by the difference", (await part("p1")).quantity === oilBefore - 1);
 const recount = (await entries()).find((e) => e.kind === "recount");
-check("Recount logs the difference and what it was counted to", recount?.change === -1 && recount.countedTo === oilBefore + 4);
+check("Recount logs the difference and what it was counted to", recount?.change === -1 && recount.countedTo === oilBefore - 1);
 
 // The edit sheet underneath saves without touching the count.
 await page.fill(".modal #field-brand", "Mobil 1");
