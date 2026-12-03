@@ -207,10 +207,18 @@ function renderGarageView() {
       <h1><span class="emoji">🚗</span>Family Garage</h1>
       <button class="ghost" id="more-btn">More</button>
     </div>
+    <div class="action-row garage-actions">
+      <button class="service-btn" data-act="garage-service">🔧 + Service</button>
+      <button class="fuel-btn" data-act="garage-fillup">⛽ + Fill-up</button>
+    </div>
     <div id="vehicle-list"><p class="loading">Loading…</p></div>
     <div class="action-row">
-      <a class="btn shelf-btn" href="?parts">🔩 Parts &amp; supplies</a>
+      <a class="btn shelf-btn" href="?parts">🔩 Inventory · Parts &amp; supplies</a>
     </div>
+    <section id="open-services" hidden>
+      <h2><span class="emoji">🗂️</span>Planned &amp; scheduled</h2>
+      <div id="open-services-body"></div>
+    </section>
     <section id="coming-up" hidden>
       <h2><span class="emoji">📅</span>Coming up</h2>
       <div id="coming-up-body"><p class="loading small">Reading the whole garage…</p></div>
@@ -997,6 +1005,15 @@ function mountComingUp(vehiclesPromise) {
     buyVendorFilter: null,
   };
 
+  // Everything on this screen that starts or moves a service or fill-up
+  // ends by reading the garage again, so the lists show what just changed.
+  const refresh = async () => {
+    Object.assign(state, await loadGarage(null, { lean: true }), { loaded: true });
+    renderComingUp(state);
+    renderOpenServices(state);
+  };
+  const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due"]);
+
   $app.addEventListener("click", (event) => {
     const target = event.target.closest("[data-act]");
     if (!target) return;
@@ -1009,6 +1026,12 @@ function mountComingUp(vehiclesPromise) {
       const vendor = target.dataset.id || null;
       state.buyVendorFilter = state.buyVendorFilter === vendor ? null : vendor;
       renderComingUp(state);
+    } else if (garageActions.has(target.dataset.act)) {
+      // A button inside a tappable row acts for itself, not for the row.
+      event.stopPropagation();
+      Promise.resolve(handleGarageAction(target.dataset.act, target.dataset.id, state))
+        .then((changed) => changed !== false && state.loaded && refresh())
+        .catch(reportActionFailure);
     }
   });
 
@@ -1022,6 +1045,7 @@ function mountComingUp(vehiclesPromise) {
         state.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
       }
       renderComingUp(state);
+      renderOpenServices(state);
     })
     .catch((err) => {
       // A dashboard that can't plan is still a usable dashboard, so this says
@@ -1457,17 +1481,188 @@ function statusGroupHtml(vehicle, key, label, expanded) {
   `;
 }
 
+// A job the schedule says is due gets Plan: one tap makes it a planned
+// service, with its usual parts. One already planned or scheduled says which.
 function planRowHtml(row) {
+  const action =
+    row.source === "schedule"
+      ? `<button class="approve small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>`
+      : `<button class="ghost small" data-act="open-service" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Open</button>`;
   return `
     <div class="row plan-row">
       <div class="row-main">
         <span class="row-title-text">${escapeHtml(row.title)}</span>
+        ${row.source === "booked" ? `<span class="row-meta">${escapeHtml(row.committed ? "Scheduled" : "Planned")}</span>` : ""}
       </div>
-      <div class="row-side">
-        <a class="ghost btn" href="?vehicle=${encodeURIComponent(row.vehicleId)}">Open</a>
-      </div>
+      <div class="row-side">${action}</div>
     </div>
   `;
+}
+
+// ---------------------------------------------------------------------------
+// The garage as home base
+//
+// Services and fill-ups start here: + Service and + Fill-up ask which vehicle,
+// then open the same sheets the vehicle page always used, on that vehicle's
+// data read fresh for the purpose. Everything planned or scheduled across the
+// garage is listed here too, with what moves it on: Schedule for a planned
+// one, Mark done for either.
+// ---------------------------------------------------------------------------
+
+// What a service or fill-up sheet needs of one vehicle, read once: the same
+// shape the vehicle page keeps live.
+async function loadVehicleWorkspace(id) {
+  const [vehicleSnap, fillupSnap, serviceSnap, partSnap, nameSnap, booked] = await Promise.all([
+    getDoc(doc(db, "vehicles", id)),
+    getDocs(collection(db, "vehicles", id, "fillups")),
+    getDocs(collection(db, "vehicles", id, "services")),
+    getDocs(collection(db, "parts")),
+    getDocs(collection(db, "serviceNames")).catch(() => ({ docs: [] })),
+    getBookedServices().catch(() => []),
+  ]);
+  if (!vehicleSnap.exists()) throw new Error("That vehicle doesn't exist any more.");
+  const parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  parts.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  const workspace = {
+    id,
+    vehicle: { id, ...vehicleSnap.data() },
+    fillups: fillupSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    services: serviceSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    parts,
+    serviceNames: nameSnap.docs.map((d) => ({ id: d.id, ...d.data() })),
+    otherBooked: booked.filter((service) => service.vehicleId !== id),
+  };
+  workspace.odometerMiles = currentOdometer(workspace.vehicle, workspace.fillups, workspace.services);
+  return workspace;
+}
+
+// Which vehicle, for something started from the garage. With only one,
+// there's nothing to ask.
+async function pickVehicle(state, title) {
+  const vehicles = [...(state.vehicles || [])].sort(byVehicleName);
+  if (!vehicles.length) {
+    await openAlertModal("Add a vehicle first — More → + Add a vehicle.");
+    return null;
+  }
+  if (vehicles.length === 1) return vehicles[0].id;
+  return openPickerModal({ title, options: vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.name })) });
+}
+
+// Returns false when nothing was started, so the garage needn't re-read.
+async function handleGarageAction(action, id, state) {
+  await garageReady(state);
+  if (action === "garage-fillup") {
+    const vehicleId = await pickVehicle(state, "Log a fill-up for…");
+    if (!vehicleId) return false;
+    const ws = await loadVehicleWorkspace(vehicleId);
+    return openFillupForm(ws, null);
+  }
+  if (action === "garage-service") {
+    const vehicleId = await pickVehicle(state, "A service for…");
+    if (!vehicleId) return false;
+    const ws = await loadVehicleWorkspace(vehicleId);
+    const open = ws.services.filter((service) => service.status !== "done");
+    const choice = await openPickerModal({
+      title: ws.vehicle.name,
+      options: [
+        { value: "plan", label: "📋 Plan or schedule a service" },
+        { value: "done", label: "✅ Log a service already done" },
+        ...(open.length > 1 ? [{ value: "visit", label: "🧰 Log planned jobs as one visit" }] : []),
+      ],
+    });
+    if (choice === "plan") return openScheduleServiceForm(ws, null, ws.odometerMiles);
+    if (choice === "done") return openCompletedServiceForm(ws, null, ws.odometerMiles);
+    if (choice === "visit") {
+      return openCompletedServiceForm(ws, null, ws.odometerMiles, {
+        folding: openServices(ws.services, { odometerMiles: ws.odometerMiles, today: new Date(), parts: ws.parts }),
+      });
+    }
+    return false;
+  }
+
+  const [vehicleId, recordId] = String(id || "").split("|");
+  const ws = await loadVehicleWorkspace(vehicleId);
+  if (action === "plan-due") {
+    const entry = (state.vehicles.find((vehicle) => vehicle.id === vehicleId)?.schedule || []).find((e) => e.id === recordId);
+    const { overdue, soon } = upcomingWork(state.vehicles, { today: new Date() });
+    const row = [...overdue, ...soon].find((candidate) => candidate.vehicleId === vehicleId && candidate.id === recordId);
+    if (!entry) return false;
+    // Its usual parts: the vehicle's own schedule entry's, or else the job
+    // name's saved kit.
+    const partsNeeded = asList(entry.partsNeeded).length
+      ? entry.partsNeeded
+      : defaultPartsFor(ws.serviceNames, entry.title, vehicleId) || [];
+    return bookScheduleEntry(vehicleId, { ...entry, dueOn: row?.dueOn ?? null, dueOdometerMiles: row?.dueOdometerMiles ?? null }, ws.services, {
+      partsNeeded,
+    });
+  }
+  const service = ws.services.find((candidate) => candidate.id === recordId);
+  if (!service) return false;
+  if (action === "done-open") return openCompletedServiceForm(ws, service, ws.odometerMiles, { completing: true });
+  if (action === "schedule-open") return openScheduleServiceForm(ws, service, ws.odometerMiles, { stage: "scheduled" });
+  return service.status === "done"
+    ? openCompletedServiceForm(ws, service, ws.odometerMiles)
+    : openScheduleServiceForm(ws, service, ws.odometerMiles);
+}
+
+// The garage's own read has to have landed before a vehicle can be picked.
+function garageReady(state) {
+  if (state.loaded) return Promise.resolve();
+  return new Promise((resolve) => {
+    const wait = () => (state.loaded ? resolve() : setTimeout(wait, 50));
+    wait();
+  });
+}
+
+// Everything planned or scheduled across the garage: scheduled first, soonest
+// first, then planned. Each row opens its sheet; the buttons move it on.
+function renderOpenServices(state) {
+  const section = document.getElementById("open-services");
+  const bodyEl = document.getElementById("open-services-body");
+  if (!section || !bodyEl || !state.loaded) return;
+  const rows = state.vehicles.flatMap((vehicle) =>
+    (vehicle.services || [])
+      .filter((service) => service.status !== "done")
+      .map((service) => ({ service, vehicle }))
+  );
+  section.hidden = !state.vehicles.length;
+  if (!rows.length) {
+    bodyEl.innerHTML = `<p class="empty small">Nothing planned. <strong>🔧 + Service</strong> above plans one, or
+      <strong>Plan</strong> on anything coming up below.</p>`;
+    return;
+  }
+  const scheduled = rows
+    .filter(({ service }) => isCommitted(service))
+    .sort((a, b) => String(a.service.dueOn || "").localeCompare(String(b.service.dueOn || "")));
+  const planned = rows
+    .filter(({ service }) => !isCommitted(service))
+    .sort((a, b) => byVehicleName(a.vehicle, b.vehicle) || String(a.service.title || "").localeCompare(String(b.service.title || "")));
+  const rowHtml = ({ service, vehicle }) => {
+    const key = escapeHtml(`${vehicle.id}|${service.id}`);
+    const when = [
+      service.dueOn ? formatISO(service.dueOn, { withYear: "auto" }) : null,
+      service.dueOdometerMiles != null ? `at ${formatMiles(service.dueOdometerMiles)}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const needs = neededBy(service);
+    return `
+      <div class="row service-row open-service-row tappable" data-act="open-service" data-id="${key}">
+        <div class="row-main">
+          <span class="row-title-text">${escapeHtml(service.title || "Service")}</span>
+          <span class="row-meta">${escapeHtml([vehicle.name, when].filter(Boolean).join(" · "))}</span>
+          ${stageLineHtml(service)}
+          ${needs.length ? `<span class="row-meta parts-line">Needs ${escapeHtml(partsSummary(needs))}</span>` : ""}
+        </div>
+        <div class="row-side">
+          ${isCommitted(service) ? "" : `<button class="secondary small" data-act="schedule-open" data-id="${key}">Schedule</button>`}
+          <button class="approve small" data-act="done-open" data-id="${key}">Mark done</button>
+        </div>
+      </div>`;
+  };
+  bodyEl.innerHTML =
+    (scheduled.length ? `<div class="section-title">Scheduled</div><div class="list">${scheduled.map(rowHtml).join("")}</div>` : "") +
+    (planned.length ? `<div class="section-title">Planned</div><div class="list">${planned.map(rowHtml).join("")}</div>` : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -2832,7 +3027,8 @@ function renderVehicleView(id) {
     parts: [],
     serviceNames: [],
     showAllFillups: false,
-    showHistory: false,
+    // The page is the vehicle's history now, so its service history starts open.
+    showHistory: true,
     combineMode: false,
     combineSelected: new Set(),
   };
@@ -2946,7 +3142,6 @@ function vehicleBodyHtml(state) {
 
     <div class="action-row">
       <button class="fuel-btn" data-act="log-fuel">⛽ Log fill-up</button>
-      <button class="service-btn" data-act="log-service">🔧 Add service</button>
     </div>
 
     ${statsGridHtml(summary, totalServiceCostCents(state.services))}
@@ -2956,21 +3151,13 @@ function vehicleBodyHtml(state) {
     </div>
 
     <div class="section-title row-title">
-      <span>Service</span>
-      <div class="heading-actions">
-        ${
-          open.length > 1
-            ? `<button class="secondary small" data-act="log-visit">Log as one visit</button>`
-            : ""
-        }
-      </div>
+      <span>Planned &amp; scheduled</span>
     </div>
     ${
       open.length
         ? `<div class="list">${open.map((s) => serviceRowHtml(s, ctx)).join("")}</div>`
-        : `<p class="empty small">Nothing waiting. <strong>🔧 Add service</strong> above puts a job on the
-           list — one the schedule doesn't cover, or anything you've decided needs doing — or logs one
-           you've already had done.</p>`
+        : `<p class="empty small">Nothing planned. Services are planned, scheduled and logged from the
+           <a href="./">Garage</a> screen's <strong>🔧 + Service</strong>.</p>`
     }
 
     ${

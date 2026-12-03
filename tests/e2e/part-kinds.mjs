@@ -3,7 +3,7 @@
 // been used). A part saved before kinds existed keeps behaving as it did.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -78,10 +78,7 @@ await page.waitForTimeout(300);
 check("buying a tool logs the cost without counting it", (await byName("Torque wrench")).quantity === 0);
 
 // Tools aren't offered for booking onto a job.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.click("[data-act=log-service]");
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Plan or schedule a service");
 await page.click("[data-parts-add]");
 const options = await page.locator("[data-part-id] option").allTextContents();
 check("a tool isn't offered in a job's parts picker", !options.some((o) => /Torque wrench/.test(o)) && options.some((o) => /Synthetic 5W-30/.test(o)));

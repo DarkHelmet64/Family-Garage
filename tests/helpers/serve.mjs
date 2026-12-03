@@ -94,3 +94,17 @@ export function report(errors = []) {
   if (!allPass || errors.length) process.exitCode = 1;
   return allPass && !errors.length;
 }
+
+// Services start from the garage screen: + Service, pick the vehicle, then
+// what kind -- "Plan or schedule a service", "Log a service already done" or
+// "Log planned jobs as one visit". Leaves the sheet open on the garage page.
+export async function startService(page, base, vehicleName, kind) {
+  await page.goto(base, { waitUntil: "networkidle" });
+  await page.waitForSelector("#open-services:not([hidden]), #coming-up:not([hidden])");
+  await page.click('[data-act="garage-service"]');
+  await page.waitForSelector(".picker-list");
+  await page.click(`.picker-option:has-text("${vehicleName}")`);
+  await page.waitForSelector(`.picker-option:has-text("${kind}")`);
+  await page.click(`.picker-option:has-text("${kind}")`);
+  await page.waitForSelector(".modal");
+}

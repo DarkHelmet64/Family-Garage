@@ -4,7 +4,7 @@
 // is what's free.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -60,16 +60,13 @@ await page.waitForTimeout(300);
 check("undoing a Recount puts the count back", (await qty("p2")) === filterBefore);
 
 // 3. The job picker says its figure is what's free.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400);
-await page.click("[data-act=log-service]");
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Plan or schedule a service");
 await page.click("[data-parts-add]");
 const options = await page.locator("[data-part-id] option").allTextContents();
 check("the job picker labels its figure as free", options.some((o) => /^0W-20 oil \(\d+(\.\d+)? qt free\)$/.test(o)));
 await page.click('.modal button:text-is("Cancel")');
+await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
+await page.waitForSelector(".hero-figure");
 
 // 4. Marking a booked job done takes its parts off and logs "Used on" once.
 const oilBefore = await qty("p1");
@@ -83,7 +80,6 @@ check("…and logs what it used, on which job", done.length === 1 && done[0].par
 
 // Re-saving the finished record unchanged logs nothing more.
 const doneRecord = await page.evaluate(() => window.__db["vehicles/v1/services"].find((s) => s.title === "Brake pads" && s.status === "done"));
-await page.click("[data-act=toggle-history]").catch(() => {});
 await page.click(`[data-act="edit-service"][data-id="${doneRecord.id}"]`);
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Save")');
@@ -102,12 +98,10 @@ await app.close();
 // come off the shelf, with one "Used on" entry per part and no hand-back
 // entries.
 const fresh = await launchApp(FIXTURE);
-await fresh.page.goto(`${fresh.base}?vehicle=v1`, { waitUntil: "networkidle" });
-await fresh.page.waitForSelector(".hero-figure");
+await fresh.page.goto(fresh.base, { waitUntil: "networkidle" });
 await fresh.page.waitForTimeout(400);
 const shelfBefore = await fresh.page.evaluate(() => JSON.stringify(window.__db.parts.map((p) => p.quantity)));
-await fresh.page.click("[data-act=log-visit]");
-await fresh.page.waitForSelector(".modal");
+await startService(fresh.page, fresh.base, "Blue Odyssey", "Log planned jobs as one visit");
 await fresh.page.click('.modal button:text-is("Log the visit")');
 await fresh.page.waitForTimeout(500);
 const entries = await fresh.page.evaluate(() => window.__db.purchases.filter((e) => e.kind === "job" && e.done));

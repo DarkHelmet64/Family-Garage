@@ -21,20 +21,23 @@ centered dialog it always has; it was never meant to fill the width.
 
 ## How it works
 
-- **Garage** (the site's root URL): every vehicle with its average MPG and its
-  odometer. Its service status isn't repeated on the card — **Coming up** just
-  below already covers what's overdue and due soon across the whole garage,
-  counted by vehicle. See [What's coming up](#whats-coming-up).
+- **Garage** (the site's root URL) is home base. **🔧 + Service** and **⛽ +
+  Fill-up** at the top ask which vehicle, then open the sheet for it. Below:
+  every vehicle with its average MPG and odometer, **🔩 Inventory** (the parts
+  shelf), **Planned & scheduled** — every service not yet done across the
+  garage, with **Schedule** and **Mark done** — and **Coming up**, what's
+  overdue and due soon, where a due job's **Plan** button plans it with its
+  usual parts. See [What's coming up](#whats-coming-up).
 - Every action sits at the top of what it acts on rather than under it: a
   page's own action beside its heading (**More** on the garage, **+ Add a
   service** on the schedule, **+ Add a part** on the shelf), and a section's on
-  its section heading (**Log as one visit** on Service, **Show all** on the gas
-  log). A list growing longer never pushes its own control further down the
+  its section heading (**Show all** on the gas log). A list growing longer never pushes its own control further down the
   page.
-- **Vehicle page** (`?vehicle=<id>`): average MPG up top with a chart of your
-  recent fill-ups, then the numbers that come out of the log (best, worst, cost
-  per mile, average price per gallon, total spent on fuel), then service, then
-  the gas log itself.
+- **Vehicle page** (`?vehicle=<id>`) is that vehicle's history: average MPG up
+  top with a chart of your recent fill-ups, **⛽ Log fill-up**, the numbers that
+  come out of the log (best, worst, cost per mile, average price per gallon,
+  total spent on fuel), what's planned and scheduled for it, its service
+  history, then the gas log itself. Services are started from the Garage.
 - **Add a vehicle** (`?new`): a name is all that's required; year/make/model
   and a starting odometer are optional.
 - Tapping any row in the gas log or the service list opens it for editing, and
@@ -261,10 +264,12 @@ it carries forward from there.
 
 ## Service
 
-Tap **🔧 Add service** at the top of the page for either:
+On the Garage screen, tap **🔧 + Service**, pick the vehicle, then one of:
 
-- **Schedule something coming up** — puts one or more jobs on the list at
-  once. **+ Add another job** for a second, third, and so on — each just a
+- **Plan or schedule a service** — puts one or more jobs on the list at
+  once, as **Planned** (parts stay on the shelf) or **Scheduled** (it has a
+  date, and its parts come out of the inventory) — see [Parts and
+  supplies](#parts-and-supplies) for the three stages. **+ Add another job** for a second, third, and so on — each just a
   name ("Oil change", "Replace serpentine belt"). They share a due date, a
   due mileage, both, or neither (whichever's set is what the reminder goes
   by — leave both blank for a job you just want on the list, with nothing
@@ -285,7 +290,7 @@ Tap **🔧 Add service** at the top of the page for either:
   belt that started squealing, the recall letter, the thing you noticed on
   the drive home. Either way it lands on the same list and appears in
   [What's coming up](#whats-coming-up) as **booked**.
-- **Log service already done** — one trip to the shop, however many jobs it
+- **Log a service already done** — one trip to the shop, however many jobs it
   covered.
 
 ### The description dropdown
@@ -337,9 +342,10 @@ converting.
 
 #### Turning the list into a visit
 
-With more than one job waiting, **Log as one visit** appears on the Service
-heading and opens that same sheet with the work already typed in: a line
-per job in the order the list shows them, each job's note beside it, the parts
+With more than one job waiting on a vehicle, **🔧 + Service** on the Garage
+screen offers **Log planned jobs as one visit**, which opens that same sheet
+with the work already typed in: a line per job in the order the list shows
+them, each job's note beside it, the parts
 those jobs said they'd need added up across all of them, and the shop if every
 one of them names the same shop. Fill in what each cost and save, and you get
 **one** record covering the lot.
@@ -491,9 +497,9 @@ whatever the row already needs off the shelf comes with it, set aside on the
 shelf the moment you tap; see [the service schedule](#the-service-schedule)
 for where that's set.
 
-Once there's more than one job waiting, the Service section on the vehicle page
-offers **Log as one visit** on its Service heading — see [One visit, several
-jobs](#one-visit-several-jobs).
+Once there's more than one job waiting on a vehicle, **🔧 + Service** on the
+Garage screen offers **Log planned jobs as one visit** — see [One visit,
+several jobs](#one-visit-several-jobs).
 
 ### Receipt photos
 

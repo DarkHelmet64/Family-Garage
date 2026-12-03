@@ -5,7 +5,7 @@
 // wherever the job's name is typed, not just when booked via "Add to list".
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -45,13 +45,7 @@ check("v1's own schedule entry saved its own parts", savedEntry?.length === 1 &&
 // Scheduling an ad hoc job on v1 -- not via "Add to list" -- and typing the
 // exact same name should still find v1's own answer first, ignoring the
 // shared kit entirely rather than mixing the two in.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400);
-await page.click('[data-act="log-service"]');
-await page.waitForSelector(".picker-list");
-await page.click('.picker-option:has-text("Schedule something coming up")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Plan or schedule a service");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Oil change");
 await page.dispatchEvent('[data-list-rows="titles"] [data-item-title]', "input");
 await page.waitForTimeout(150);
@@ -63,13 +57,7 @@ await page.waitForTimeout(150);
 // v2 has an "Oil change" entry too (sd1), but never got its own parts --
 // so the same ad hoc flow should fall back to the shared kit, same as
 // before this vehicle-specific lookup existed.
-await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400);
-await page.click('[data-act="log-service"]');
-await page.waitForSelector(".picker-list");
-await page.click('.picker-option:has-text("Schedule something coming up")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Red Tacoma", "Plan or schedule a service");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Oil change");
 await page.dispatchEvent('[data-list-rows="titles"] [data-item-title]', "input");
 await page.waitForTimeout(150);

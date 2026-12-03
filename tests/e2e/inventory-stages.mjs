@@ -5,7 +5,7 @@
 // A service whose parts the shop supplies never touches the inventory.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -13,7 +13,7 @@ const app = await launchApp(FIXTURE);
 const { page, base } = app;
 const oil = () => page.evaluate(() => window.__db.parts.find((p) => p.id === "p1").quantity);
 const job = (title) => page.evaluate((title) => window.__db["vehicles/v2/services"].find((s) => s.title === title && s.status !== "done"), title);
-const row = (title) => `.service-row:has(.row-title-text:text-is("${title}"))`;
+const row = (title) => `.service-row:has(.row-title-text:text-is("${title}")):has([data-act="complete-service"])`;
 const modalText = () => page.locator(".modal").last().textContent();
 const formError = () => page.locator("#form-error").textContent();
 
@@ -23,9 +23,7 @@ await page.waitForTimeout(500);
 const shelf = await oil(); // 8 on the shelf; Blue Odyssey's two planned jobs mean to use 5
 
 // 1. Plan a service: nothing leaves the shelf.
-await page.click('[data-act="log-service"]');
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Red Tacoma", "Plan or schedule a service");
 check("a new service starts as planned", (await page.inputValue("#field-stage")) === "planned");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Oil change");
 await page.click("[data-parts-add]");
@@ -36,6 +34,8 @@ await page.click('.modal button:text-is("Save")');
 await page.waitForTimeout(400);
 check("planning a service leaves its parts on the shelf", (await oil()) === shelf);
 check("…and it's saved as planned", (await job("Oil change"))?.committed === false);
+await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
+await page.waitForSelector(".hero-figure");
 check("the service list says it's planned", /Planned/.test(await page.locator(row("Oil change")).textContent()));
 
 // 2. Scheduling it needs a date, and every part on the shelf.
@@ -90,9 +90,7 @@ check("…and logs them used", used?.change === 0 && used?.quantity === 3);
 
 // 5. The shop supplies the parts: schedule anything, and the shelf never moves.
 const before = await oil();
-await page.click('[data-act="log-service"]');
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Red Tacoma", "Plan or schedule a service");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Transmission service");
 await page.selectOption("#field-stage", "scheduled");
 await page.selectOption("#field-partsFrom", "shop");
@@ -107,9 +105,7 @@ check("a shop job can be scheduled with parts the shelf doesn't have", (await jo
 check("…and never touches the inventory", (await oil()) === before);
 
 // 6. Deleting a scheduled job puts its parts back.
-await page.click('[data-act="log-service"]');
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Red Tacoma", "Plan or schedule a service");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Top off");
 await page.selectOption("#field-stage", "scheduled");
 await page.fill("#field-dueOn", "2030-05-01");
@@ -120,6 +116,8 @@ await page.dispatchEvent("[data-part-qty]", "change");
 await page.click('.modal button:text-is("Save")');
 await page.waitForTimeout(400);
 check("scheduling straight away takes the parts out", (await oil()) === before - 1);
+await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
+await page.waitForSelector(".hero-figure");
 await page.click(row("Top off"));
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Delete this service")');

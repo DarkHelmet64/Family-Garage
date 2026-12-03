@@ -788,6 +788,7 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
       rows.push({
         source: "booked",
         id: service.id,
+        committed: !!service.committed,
         title: service.title,
         dueOn: service.dueOn || null,
         dueOdometerMiles: service.dueOdometerMiles ?? null,

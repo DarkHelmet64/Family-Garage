@@ -5,7 +5,7 @@
 // (2 qt oil) and Wiper blades (3 qt oil + the oil filter).
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -22,11 +22,7 @@ const historyOf = async (partId) => {
 };
 
 // 1. Log both scheduled jobs as one visit. The filter came from Wiper blades.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400);
-await page.click("[data-act=log-visit]");
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Log planned jobs as one visit");
 const jobPicks = await page.$$eval("[data-part-row]", (rows) =>
   rows.map((row) => ({
     part: row.querySelector("[data-part-id]").selectedOptions[0]?.textContent || "",
@@ -54,11 +50,7 @@ check("a part's history names the job it went on", /Wiper blades/.test(filterHis
 
 // 3. Scheduling two jobs at once: each part goes on the job picked for it.
 const filtersBefore = await page.evaluate(() => window.__db.parts.find((p) => p.id === "p2").quantity);
-await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.click("[data-act=log-service]");
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Red Tacoma", "Plan or schedule a service");
 await page.fill('[data-list-rows="titles"] [data-item-title]', "Oil change");
 await page.click('[data-list-add="titles"]');
 await page.locator('[data-list-rows="titles"] [data-item-title]').nth(1).fill("Engine air filter");
