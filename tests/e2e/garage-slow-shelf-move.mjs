@@ -1,11 +1,10 @@
 // The one-time move to physical shelf counts gives a part back what an
-// old-style booked job had taken, in a transaction -- and transactions need
-// the server. When one never answers (a stalled connection, or Safari's
-// local database wedged on an iPad), nothing else may wait on it:
-//  - the garage draws Coming Up without it,
-//  - the parts page draws its shelf, and its back link still works,
-//  - parts with nothing to give back are stamped anyway, no transaction,
-//  - and a save that waits on the move gives up waiting after a while.
+// old-style booked job had taken. It used a transaction, and on an iPad one
+// left waiting on the server stalled the parts and vehicle pages with it.
+// It now makes plain updates, so with transactions that never answer:
+//  - the garage, parts and vehicle pages all draw,
+//  - every part is moved anyway, give-back included,
+//  - and saves and the back link still work.
 import path from "node:path";
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
-// b1 booked the old way, holding 2 qt of p1 -- so p1 needs a transaction,
+// b1 booked the old way, holding 2 qt of p1 -- so p1 has 2 qt to get back,
 // and p2 and p3 need only the stamp.
 const source = readFileSync(FIXTURE, "utf8").replace(`notes: "fronts squealing",`, `notes: "fronts squealing",\n      reserved: true,`);
 if (!source.includes("reserved: true")) throw new Error("fixture rewrite didn't take");
@@ -39,23 +38,24 @@ const settled = (selector) =>
 
 await page.goto(base);
 await page.waitForSelector(".vehicle-row");
-check("Coming Up draws while the shelf move is still waiting on the server", await settled("#coming-up-body"));
+check("the garage draws Coming Up", await settled("#coming-up-body"));
+await page.goto(`${base}?vehicle=v1`);
+check("a vehicle page draws", await page.waitForSelector(".hero-figure", { timeout: 4000 }).then(() => true, () => false));
 
 await page.goto(`${base}?parts`);
-check("the parts page draws its shelf while the move waits", await settled("#parts-list"));
+check("the parts page draws its shelf", await settled("#parts-list"));
 await page.waitForTimeout(300);
 const stamps = await page.evaluate(() => Object.fromEntries(window.__db.parts.map((p) => [p.id, p.stockModel || 0])));
-check("parts with nothing to give back are stamped without a transaction", stamps.p2 === 2 && stamps.p3 === 2);
-check("…while the one that needs a transaction is still waiting on it", !stamps.p1);
+check("every part is moved without waiting on a transaction", stamps.p1 === 2 && stamps.p2 === 2 && stamps.p3 === 2);
+check("…the old booked job's oil back on the shelf, once", (await page.evaluate(() => window.__db.parts.find((p) => p.id === "p1").quantity)) === 10);
 
 await page.click("a.back-link");
 await page.waitForSelector(".vehicle-row", { timeout: 4000 }).catch(() => {});
 check("the back link still takes you to the garage", !new URL(page.url()).search && (await page.locator(".vehicle-row").count()) > 0);
 
 // Changing an existing service waits on the move first (so the move can't
-// hand back parts the change also moves); with the move stalled it gives up
-// after the limit rather than hanging, and the save goes through. Plan a
-// job, then schedule it.
+// hand back parts the change also moves); it goes through. Plan a job, then
+// schedule it.
 await page.goto(base);
 await page.waitForSelector(".vehicle-row");
 await startService(page, base, "Red Tacoma", "Plan or schedule a service");
@@ -74,7 +74,7 @@ const saved = await page
     { timeout: 20000 }
   )
   .then(() => true, () => false);
-check("an edit stops waiting on a stalled move and saves", saved);
+check("an edit saves", saved);
 
 // A list the database never answers offers a reload instead of sitting on
 // "Loading…" for good -- a home-screen app has no reload button of its own.

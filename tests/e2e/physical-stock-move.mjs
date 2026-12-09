@@ -61,12 +61,12 @@ check("a new part is stamped from the start", (await page.evaluate(() => window.
 report(app.errors);
 await app.close();
 
-// Offline, the move can't happen yet (it needs the server). Finishing a job
-// booked the old way meanwhile mustn't take its parts off a second time:
-// they came off when it was booked.
+// Offline, the move still happens: plain updates land in the local copy at
+// once and go to the server later. Finishing a job booked the old way then
+// takes its parts once, and the shelf ends up at what's physically there.
 const offline = await launchApp(fixture);
 await offline.page.addInitScript(() => {
-  if (sessionStorage.getItem("still-offline") !== "no") window.__offline = true;
+  window.__offline = true;
 });
 await offline.page.goto(`${offline.base}?vehicle=v1`, { waitUntil: "networkidle" });
 await offline.page.waitForSelector(".hero-figure");
@@ -76,13 +76,6 @@ await offline.page.waitForSelector(".modal");
 await offline.page.click('.modal button:text-is("Mark done")');
 await offline.page.waitForTimeout(500);
 const oilOffline = await offline.page.evaluate(() => window.__db.parts.find((p) => p.id === "p1"));
-check("offline, finishing an old-way job doesn't take its parts twice", oilOffline.quantity === 3 && !oilOffline.stockModel);
-
-// Back online: only the job still booked gives back what it took.
-await offline.page.evaluate(() => sessionStorage.setItem("still-offline", "no"));
-await offline.page.goto(offline.base, { waitUntil: "networkidle" });
-await offline.page.waitForTimeout(700);
-const oilOnline = await offline.page.evaluate(() => window.__db.parts.find((p) => p.id === "p1"));
-check("back online, the shelf ends up at what's physically there", oilOnline.quantity === 6 && oilOnline.stockModel === 2);
+check("offline, the shelf still moves, and finishing an old-way job takes its parts once", oilOffline.quantity === 6 && oilOffline.stockModel === 2);
 report(offline.errors);
 await offline.close();

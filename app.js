@@ -18,7 +18,6 @@ import {
   increment,
   query,
   where,
-  runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -1073,10 +1072,10 @@ function mountComingUp(vehiclesPromise) {
 // job is done, and "free" is worked out as the shelf less what's set aside.
 //
 // Until this, booking a job took its parts off the shelf straight away, so a
-// part's `quantity` was what was free. The move is made once per part, in a
-// transaction, and stamped `stockModel: 2`: what booked jobs had already
-// taken (those marked `reserved`) goes back on, and a second device making
-// the same move at the same moment finds the stamp and leaves it alone.
+// part's `quantity` was what was free. The move is made once per part and
+// stamped `stockModel: 2`: what booked jobs had already taken (those marked
+// `reserved`) goes back on, and any later visit finds the stamp and leaves
+// the part alone.
 // ---------------------------------------------------------------------------
 
 const PHYSICAL_STOCK = 2;
@@ -1091,7 +1090,7 @@ async function ensurePhysicalStock({ changed = false } = {}) {
   if (!physicalStockMove) {
     physicalStockMove = movePartsToPhysicalStock()
       .catch((err) => {
-        // Offline, most likely: transactions need the server. Tried again on
+        // A read that failed (offline with nothing cached, say). Tried again on
         // the next call; until then, see takenFor.
         console.warn("Couldn't move the shelf to counting what's physically there yet", err);
         physicalStockMove = null;
@@ -1122,35 +1121,27 @@ async function movePartsToPhysicalStock() {
   const pending = partSnap.docs.filter((d) => !(Number(d.data().stockModel) >= PHYSICAL_STOCK));
   if (!pending.length) return { done: true, changed: false };
   const taken = legacyReservedByPart(await getBookedServices());
-  // A part nothing booked had taken only needs the stamp, and the stamp is
-  // the same whoever writes it -- so a plain update does, not a transaction.
-  // That's nearly every part, and it isn't waited on: the counts don't
-  // depend on it, and it queues like any other write when there's no signal.
-  for (const partDoc of pending.filter((d) => !taken.get(d.id))) {
-    updateDoc(doc(db, "parts", partDoc.id), { stockModel: PHYSICAL_STOCK }).catch((err) =>
-      console.warn("Couldn't stamp a part as counted physically", err)
-    );
-  }
-  // The rest get back what booked jobs had taken, once each: a transaction,
-  // so a second device making the same move can't give it back twice.
+  // Plain updates, not transactions: a transaction needs the server to
+  // answer, and on an iPad one left waiting stalled the whole page with it.
+  // An update lands in the local copy at once and goes to the server when it
+  // can, so the move is made the moment this runs, signal or not. The give-
+  // back is an increment, so it can't overwrite a count another device moved
+  // meanwhile, and the stamp means a later visit -- this device's or any
+  // other that has seen it -- leaves the part alone. They aren't waited on:
+  // the local copy already has them, which is all the counts here go by.
   let changed = false;
-  for (const partDoc of pending.filter((d) => taken.get(d.id))) {
-    const ref = doc(db, "parts", partDoc.id);
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      const data = snap.exists() ? snap.data() : null;
-      if (!data || Number(data.stockModel) >= PHYSICAL_STOCK) return;
-      const back = taken.get(partDoc.id) || 0;
-      if (back) changed = true;
-      tx.update(ref, { quantity: (Number(data.quantity) || 0) + back, stockModel: PHYSICAL_STOCK });
-    });
+  for (const partDoc of pending) {
+    const back = taken.get(partDoc.id) || 0;
+    if (back) changed = true;
+    const patch = back ? { quantity: increment(back), stockModel: PHYSICAL_STOCK } : { stockModel: PHYSICAL_STOCK };
+    updateDoc(doc(db, "parts", partDoc.id), patch).catch((err) => console.warn("Couldn't move a part to physical counting", err));
   }
   return { done: true, changed };
 }
 
 // What a record has taken off the shelf, as far as moving the shelf for it
 // goes: a finished job's parts. A booked job has taken nothing -- unless the
-// shelf hasn't made the move to physical counting yet (offline, say), when a
+// shelf hasn't made the move to physical counting yet (its first read still under way, say), when a
 // job booked the old way (`reserved`) still had its parts taken at booking.
 function takenFor(record) {
   if (!record) return [];
