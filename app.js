@@ -18,7 +18,6 @@ import {
   increment,
   query,
   where,
-  runTransaction,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 
@@ -239,6 +238,7 @@ function renderGarageView() {
   mountComingUp(firstVehiclesSnapshot);
 
   const listEl = document.getElementById("vehicle-list");
+  offerReloadIfStuck(listEl);
   onSnapshot(
     collection(db, "vehicles"),
     (snap) => {
@@ -1072,13 +1072,14 @@ function mountComingUp(vehiclesPromise) {
 // job is done, and "free" is worked out as the shelf less what's set aside.
 //
 // Until this, booking a job took its parts off the shelf straight away, so a
-// part's `quantity` was what was free. The move is made once per part, in a
-// transaction, and stamped `stockModel: 2`: what booked jobs had already
-// taken (those marked `reserved`) goes back on, and a second device making
-// the same move at the same moment finds the stamp and leaves it alone.
+// part's `quantity` was what was free. The move is made once per part and
+// stamped `stockModel: 2`: what booked jobs had already taken (those marked
+// `reserved`) goes back on, and any later visit finds the stamp and leaves
+// the part alone.
 // ---------------------------------------------------------------------------
 
 const PHYSICAL_STOCK = 2;
+const PHYSICAL_STOCK_WAIT_MS = 10000;
 let physicalStockMove = null;
 let physicalStockDone = false;
 
@@ -1087,16 +1088,31 @@ let physicalStockDone = false;
 // call anywhere, as often as wanted: the work happens once per page.
 async function ensurePhysicalStock({ changed = false } = {}) {
   if (!physicalStockMove) {
-    physicalStockMove = movePartsToPhysicalStock().catch((err) => {
-      // Offline, most likely: transactions need the server. Tried again on
-      // the next call; until then, see takenFor.
-      console.warn("Couldn't move the shelf to counting what's physically there yet", err);
-      physicalStockMove = null;
-      return { done: false, changed: false };
-    });
+    physicalStockMove = movePartsToPhysicalStock()
+      .catch((err) => {
+        // A read that failed (offline with nothing cached, say). Tried again on
+        // the next call; until then, see takenFor.
+        console.warn("Couldn't move the shelf to counting what's physically there yet", err);
+        physicalStockMove = null;
+        return { done: false, changed: false };
+      })
+      .then((result) => {
+        physicalStockDone = result.done;
+        return result;
+      });
   }
-  const result = await physicalStockMove;
-  physicalStockDone = result.done;
+  // A save waits on this, so it can't wait for ever: a transaction that
+  // never answers (a stalled connection, or Safari's local database wedged)
+  // would otherwise hang every save behind it. Past the limit it's treated
+  // as not done yet -- the same as offline -- while the move carries on.
+  const result = await Promise.race([
+    physicalStockMove,
+    new Promise((resolve) => setTimeout(() => resolve(null), PHYSICAL_STOCK_WAIT_MS)),
+  ]);
+  if (!result) {
+    console.warn("The shelf's move to physical counting is taking too long; carrying on without it for now");
+    return false;
+  }
   return changed ? result.changed : result.done;
 }
 
@@ -1105,24 +1121,27 @@ async function movePartsToPhysicalStock() {
   const pending = partSnap.docs.filter((d) => !(Number(d.data().stockModel) >= PHYSICAL_STOCK));
   if (!pending.length) return { done: true, changed: false };
   const taken = legacyReservedByPart(await getBookedServices());
+  // Plain updates, not transactions: a transaction needs the server to
+  // answer, and on an iPad one left waiting stalled the whole page with it.
+  // An update lands in the local copy at once and goes to the server when it
+  // can, so the move is made the moment this runs, signal or not. The give-
+  // back is an increment, so it can't overwrite a count another device moved
+  // meanwhile, and the stamp means a later visit -- this device's or any
+  // other that has seen it -- leaves the part alone. They aren't waited on:
+  // the local copy already has them, which is all the counts here go by.
   let changed = false;
   for (const partDoc of pending) {
-    const ref = doc(db, "parts", partDoc.id);
-    await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      const data = snap.exists() ? snap.data() : null;
-      if (!data || Number(data.stockModel) >= PHYSICAL_STOCK) return;
-      const back = taken.get(partDoc.id) || 0;
-      if (back) changed = true;
-      tx.update(ref, { quantity: (Number(data.quantity) || 0) + back, stockModel: PHYSICAL_STOCK });
-    });
+    const back = taken.get(partDoc.id) || 0;
+    if (back) changed = true;
+    const patch = back ? { quantity: increment(back), stockModel: PHYSICAL_STOCK } : { stockModel: PHYSICAL_STOCK };
+    updateDoc(doc(db, "parts", partDoc.id), patch).catch((err) => console.warn("Couldn't move a part to physical counting", err));
   }
   return { done: true, changed };
 }
 
 // What a record has taken off the shelf, as far as moving the shelf for it
 // goes: a finished job's parts. A booked job has taken nothing -- unless the
-// shelf hasn't made the move to physical counting yet (offline, say), when a
+// shelf hasn't made the move to physical counting yet (its first read still under way, say), when a
 // job booked the old way (`reserved`) still had its parts taken at booking.
 function takenFor(record) {
   if (!record) return [];
@@ -1747,6 +1766,7 @@ function renderPartsView() {
   });
 
   const listEl = document.getElementById("parts-list");
+  offerReloadIfStuck(listEl);
 
   // Drawing happens inside snapshot callbacks, where a throw is swallowed by
   // the SDK -- so without this, one malformed record would leave the page on
@@ -1774,7 +1794,6 @@ function renderPartsView() {
   // What's set aside for scheduled jobs, across every vehicle in one
   // collection-group query. Only needed for that breakdown -- the shelf
   // itself, same as the vehicle list above, renders fine without it.
-  ensurePhysicalStock();
   watchScheduledServices(
     (services) => {
       // A bad record here only costs the "set aside" breakdown, never the
@@ -1808,6 +1827,13 @@ function renderPartsView() {
       state.parts.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
 
       draw();
+      // The one-time move to physical counting, if it's still to make -- once
+      // the shelf is on screen, never racing the page's own first reads.
+      // Any count it changes comes back through this same listener.
+      if (!state.swept) {
+        state.swept = true;
+        ensurePhysicalStock();
+      }
     },
     (err) => {
       console.error("Couldn't load the parts list", err);
@@ -3670,6 +3696,21 @@ const asList = (value) => (Array.isArray(value) ? value : []);
 
 // What to say when an action fails. A refusal from the database is worth
 // naming, because it has a specific cause and a specific fix.
+// A list still on "Loading…" long after it should have drawn -- the
+// database never answering, which on an iPad home-screen app can mean
+// Safari's local copy of it has stalled -- says so and offers a reload,
+// since a home-screen app has no reload button of its own.
+const STUCK_AFTER_MS = 15000;
+function offerReloadIfStuck(el) {
+  setTimeout(() => {
+    if (!el.isConnected || !el.querySelector(".loading")) return;
+    el.innerHTML = `<p class="empty">This is taking longer than it should.<br />
+      <span class="hint">Check your connection. If it keeps happening, close the app fully and open it again.</span></p>
+      <div class="action-row"><button type="button" class="secondary" data-reload>Reload</button></div>`;
+    el.querySelector("[data-reload]").addEventListener("click", () => location.reload());
+  }, STUCK_AFTER_MS);
+}
+
 function reportActionFailure(err) {
   console.error(err);
   return openAlertModal(
