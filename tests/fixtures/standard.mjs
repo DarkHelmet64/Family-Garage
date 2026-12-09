@@ -243,6 +243,8 @@ export const getDoc = async (ref) => {
   return docSnapFor(ref.path, ref.id);
 };
 export const onSnapshot = (ref, onNext, onError) => {
+  // A database that never answers at all: listeners just never fire.
+  if (typeof window !== "undefined" && window.__neverAnswer) return () => {};
   // A real project has to be told to index a field for collection-group
   // queries; a test can set this to see what happens before it has been.
   if (ref.kind === "collectionGroup" && ref.constraints?.some((c) => c.type === "where") && typeof window !== "undefined" && window.__noGroupIndex) {
