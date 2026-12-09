@@ -329,6 +329,8 @@ export const writeBatch = () => {
 export const runTransaction = async (_db, fn) => {
   // Transactions need the server; a test can set this to be offline.
   if (typeof window !== "undefined" && window.__offline) throw new Error("Failed to get document because the client is offline.");
+  // A connection that never answers: the transaction just never settles.
+  if (typeof window !== "undefined" && window.__txHang) return new Promise(() => {});
   const writes = [];
   const result = await fn({
     get: (ref) => getDoc(ref),
