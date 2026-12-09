@@ -342,40 +342,50 @@ export function partKind(part) {
   return part && part.useUnit && part.useUnit !== part.unit && Number(part.unitsPerBuyUnit) > 0 ? "measure" : "count";
 }
 
-export function isLowStock(part) {
-  // A tool isn't used up, so it's never running low.
-  if (partKind(part) === "tool") return false;
-  const quantity = Number(part.quantity) || 0;
-  const floor = part.minQuantity == null ? 0 : Number(part.minQuantity);
-  return quantity <= floor;
+// What's free to use: what's physically on the shelf, less what booked jobs
+// have set aside (see setAsideByPart). The shelf's own `quantity` is the
+// physical count; nothing comes off it until a job is actually done.
+export function freeQuantity(part, setAside = null) {
+  return (Number(part.quantity) || 0) - ((setAside && setAside.get(part.id)) || 0);
 }
 
-// The cabinet's own shopping list: every part sitting at or below what you
-// said to keep on hand, and how many to buy to get back there. Parts are
-// reserved off the shelf the moment they're assigned to a job -- see
-// applyPartUsage's call sites -- so the shelf's own count already is the
-// answer; nothing here needs to know what any job is due for or when.
-export function shelfShortages(parts) {
+// Running low goes by what's free, so a booked job still prompts a restock in
+// time for it. `setAside` is optional; without it, the shelf count alone.
+export function isLowStock(part, setAside = null) {
+  // A tool isn't used up, so it's never running low.
+  if (partKind(part) === "tool") return false;
+  const floor = part.minQuantity == null ? 0 : Number(part.minQuantity);
+  return freeQuantity(part, setAside) <= floor;
+}
+
+// The cabinet's own shopping list: every part whose free amount is at or
+// below what you said to keep on hand, and how many to buy to get back there.
+// Free is what's on the shelf less what booked jobs have set aside, so a job
+// on the calendar counts against the shelf before it's done.
+export function shelfShortages(parts, setAside = null) {
   return (parts || [])
-    .filter(isLowStock)
+    .filter((part) => isLowStock(part, setAside))
     .map((part) => {
-      const quantity = Number(part.quantity) || 0;
+      const onShelf = Number(part.quantity) || 0;
+      const quantity = freeQuantity(part, setAside);
       const hasFloor = part.minQuantity != null;
       const floor = hasFloor ? Number(part.minQuantity) : 0;
       return {
         partId: part.id,
         name: part.name,
         unit: part.unit || "each",
+        // What's free, and the physical count it comes from.
         quantity,
+        onShelf,
+        setAside: onShelf - quantity,
         // Nobody said how many to keep on hand, so there's nothing to count
         // up to beyond zero -- short only has a real number once a floor's
         // been set.
         floor: hasFloor ? floor : null,
         short: hasFloor ? Math.max(0, floor - quantity) : Math.max(0, -quantity),
-        // Gone past zero -- more booked out than the shelf ever held -- is a
-        // different kind of problem than merely being low: the count itself
-        // is now wrong, not just thin.
-        negative: quantity < 0,
+        // A shelf count below zero is a different kind of problem than merely
+        // being low: the count itself is wrong, not just thin.
+        negative: onShelf < 0,
         modelNumber: part.modelNumber || null,
         size: part.size || null,
         vendor: part.vendor || null,
@@ -403,34 +413,78 @@ export function shortageVendors(shortages) {
   return vendors;
 }
 
-// What's actually been taken off the shelf for a record already, as opposed
-// to what it simply lists. A done record's real usage is always in `parts`.
-// An open one's is in `partsNeeded`, but only once `reserved` says that list
-// has actually been charged to the shelf -- a record from before parts
-// started reserving at assignment time carries a partsNeeded list that was
-// never deducted, so treating it as already-reserved would silently skip
-// charging the shelf the first time that record is touched. See
-// migratePartsReservations (app.js) for the one-time sweep that catches the rest.
-export function currentlyReserved(record) {
-  if (!record) return [];
-  // Filtered to real entries, so a hand-edited record holding a string, an
-  // object or a null in its parts list can't break every caller.
-  const list = record.status === "done" ? record.parts : record.reserved ? record.partsNeeded : null;
-  return Array.isArray(list) ? list.filter((used) => used && typeof used === "object") : [];
+// A record's parts lists, filtered to real entries, so a hand-edited record
+// holding a string, an object or a null in one can't break every caller.
+const partEntries = (list) => (Array.isArray(list) ? list.filter((used) => used && typeof used === "object") : []);
+
+// A service moves through three stages, and only one of them is "booked
+// with a date and the parts in hand":
+//   planned   - status "scheduled", not committed: an intention. Its parts
+//               stay on the shelf; the inventory just shows them as planned.
+//   scheduled - status "scheduled" and `committed`: it has a date, and its
+//               parts have come out of the inventory.
+//   done      - status "done": its parts were used.
+// A service whose parts the shop supplies (`partsFrom: "shop"`) never
+// touches the inventory at any stage.
+export const isCommitted = (record) => !!record && record.status !== "done" && !!record.committed;
+export const partsFromShelf = (record) => !!record && record.partsFrom !== "shop";
+export function serviceStage(record) {
+  if (!record) return null;
+  if (record.status === "done") return "done";
+  return record.committed ? "scheduled" : "planned";
 }
 
-// How much of each part is currently spoken for by a scheduled-but-not-done
-// job, across the whole garage -- summed live from the services themselves
-// rather than kept as its own stored counter. A part's own `quantity` on the
-// shelf is already net of this (reserving something takes it off the shelf
-// the moment it's assigned), so this exists purely to show *how much* of
-// that's tied up right now, e.g. "8 qt on the shelf, 3 reserved, 5 free" --
-// not to change what quantity itself means or how it's written.
-export function reservedByPart(services) {
+// What a finished job used from the shelf.
+export function consumedBy(record) {
+  return record && record.status === "done" && partsFromShelf(record) ? partEntries(record.parts) : [];
+}
+
+// What a job not yet done says it will need, wherever the parts come from.
+export function neededBy(record) {
+  return record && record.status !== "done" ? partEntries(record.partsNeeded) : [];
+}
+
+// What a planned job means to take from the shelf -- still on it.
+export function plannedFor(record) {
+  return record && record.status !== "done" && !record.committed && partsFromShelf(record) ? partEntries(record.partsNeeded) : [];
+}
+
+// What a scheduled job has taken out of the inventory.
+export function committedFor(record) {
+  return isCommitted(record) && partsFromShelf(record) ? partEntries(record.partsNeeded) : [];
+}
+
+const sumByPart = (lists) => {
+  const totals = new Map();
+  for (const used of lists.flat()) {
+    if (!used.partId) continue;
+    totals.set(used.partId, (totals.get(used.partId) || 0) + (Number(used.quantity) || 0));
+  }
+  return totals;
+};
+
+// How much of each part planned jobs across the garage mean to use. Still on
+// the shelf; less this is what's free to plan with. Summed live from the jobs
+// themselves, never kept as a counter of its own.
+export function setAsideByPart(services) {
+  return sumByPart((services || []).map(plannedFor));
+}
+
+// How much of each part scheduled jobs have taken out of the inventory --
+// already off the shelf count, shown so the count can be explained.
+export function committedByPart(services) {
+  return sumByPart((services || []).map(committedFor));
+}
+
+// What the previous way of counting had already taken off the shelf for
+// booked jobs: until now, booking a job took its parts off straight away and
+// marked it `reserved`. Only for the one-time move to counting what's
+// physically there (see ensurePhysicalStock in app.js).
+export function legacyReservedByPart(services) {
   const totals = new Map();
   for (const record of services || []) {
-    if (record.status === "done") continue;
-    for (const used of currentlyReserved(record)) {
+    if (!record || record.status === "done" || !record.reserved) continue;
+    for (const used of partEntries(record.partsNeeded)) {
       if (!used.partId) continue;
       totals.set(used.partId, (totals.get(used.partId) || 0) + (Number(used.quantity) || 0));
     }
@@ -734,6 +788,7 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
       rows.push({
         source: "booked",
         id: service.id,
+        committed: !!service.committed,
         title: service.title,
         dueOn: service.dueOn || null,
         dueOdometerMiles: service.dueOdometerMiles ?? null,

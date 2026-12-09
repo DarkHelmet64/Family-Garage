@@ -144,3 +144,16 @@ export const writeBatch = () => {
     },
   };
 };
+
+// Just enough of runTransaction for the app's own use: reads go through
+// getDoc, and the writes queued with update land together once the
+// function returns, the same order Firestore would apply them.
+export const runTransaction = async (_db, fn) => {
+  const writes = [];
+  const result = await fn({
+    get: (ref) => getDoc(ref),
+    update: (ref, patch) => writes.push(() => updateDoc(ref, patch)),
+  });
+  for (const write of writes) await write();
+  return result;
+};

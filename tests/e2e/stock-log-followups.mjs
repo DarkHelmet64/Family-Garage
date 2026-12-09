@@ -1,10 +1,10 @@
 // Three follow-ups to the stock log: a mistaken Use or Recount can be undone
-// from the part's history; finishing a booked job logs "Used on <job>" (once,
-// without moving the shelf again); and the job picker says its figure is
-// what's free.
+// from the part's history; finishing a booked job takes its parts off the
+// shelf and logs "Used on <job>" (once); and the job picker says its figure
+// is what's free.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -60,30 +60,26 @@ await page.waitForTimeout(300);
 check("undoing a Recount puts the count back", (await qty("p2")) === filterBefore);
 
 // 3. The job picker says its figure is what's free.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400); // the sweep sets b1/b2's parts aside
-await page.click("[data-act=log-service]");
-await page.click('.picker-option:has-text("Schedule something")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Plan or schedule a service");
 await page.click("[data-parts-add]");
 const options = await page.locator("[data-part-id] option").allTextContents();
 check("the job picker labels its figure as free", options.some((o) => /^0W-20 oil \(\d+(\.\d+)? qt free\)$/.test(o)));
 await page.click('.modal button:text-is("Cancel")');
+await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
+await page.waitForSelector(".hero-figure");
 
-// 4. Marking a booked job done logs "Used on" once, without moving the shelf.
+// 4. Marking a booked job done takes its parts off and logs "Used on" once.
 const oilBefore = await qty("p1");
 await page.click('.service-row:has(.row-title-text:text-is("Brake pads")) [data-act="complete-service"]');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Mark done")');
 await page.waitForTimeout(500);
-check("finishing a booked job doesn't move the shelf again", (await qty("p1")) === oilBefore);
+check("finishing a booked job takes its parts off the shelf", (await qty("p1")) === oilBefore - 2);
 let done = (await log()).filter((e) => e.kind === "job" && e.done);
-check("…but logs what it used, on which job", done.length === 1 && done[0].partId === "p1" && done[0].quantity === 2 && done[0].change === 0 && done[0].serviceTitle === "Brake pads");
+check("…and logs what it used, on which job", done.length === 1 && done[0].partId === "p1" && done[0].quantity === 2 && done[0].change === -2 && done[0].serviceTitle === "Brake pads");
 
 // Re-saving the finished record unchanged logs nothing more.
 const doneRecord = await page.evaluate(() => window.__db["vehicles/v1/services"].find((s) => s.title === "Brake pads" && s.status === "done"));
-await page.click("[data-act=toggle-history]").catch(() => {});
 await page.click(`[data-act="edit-service"][data-id="${doneRecord.id}"]`);
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Save")');
@@ -98,27 +94,31 @@ check("the shelf's history line reads Used on", /Used on Brake pads/.test(await 
 report(app.errors);
 await app.close();
 
-// 5. Both booked jobs logged as one visit, in a fresh garage: one "Used on"
-// entry per part, nothing moving the shelf, and no hand-back entries.
+// 5. Both booked jobs logged as one visit, in a fresh garage: their parts
+// come off the shelf, with one "Used on" entry per part and no hand-back
+// entries.
 const fresh = await launchApp(FIXTURE);
-await fresh.page.goto(`${fresh.base}?vehicle=v1`, { waitUntil: "networkidle" });
-await fresh.page.waitForSelector(".hero-figure");
+await fresh.page.goto(fresh.base, { waitUntil: "networkidle" });
 await fresh.page.waitForTimeout(400);
 const shelfBefore = await fresh.page.evaluate(() => JSON.stringify(window.__db.parts.map((p) => p.quantity)));
-await fresh.page.click("[data-act=log-visit]");
-await fresh.page.waitForSelector(".modal");
+await startService(fresh.page, fresh.base, "Blue Odyssey", "Log planned jobs as one visit");
 await fresh.page.click('.modal button:text-is("Log the visit")');
 await fresh.page.waitForTimeout(500);
 const entries = await fresh.page.evaluate(() => window.__db.purchases.filter((e) => e.kind === "job" && e.done));
 check(
   "a visit made of booked jobs logs what each part was used on",
   entries.length === 2 &&
-    entries.every((e) => e.change === 0) &&
+    entries.find((e) => e.partId === "p1")?.change === -5 &&
+    entries.find((e) => e.partId === "p2")?.change === -1 &&
     entries.find((e) => e.partId === "p1")?.quantity === 5 &&
     /Brake pads/.test(entries.find((e) => e.partId === "p1")?.serviceTitle) &&
     entries.find((e) => e.partId === "p2")?.serviceTitle === "Wiper blades"
 );
 check("…without hand-back entries", !(await fresh.page.evaluate(() => window.__db.purchases.some((e) => e.kind === "job" && e.change > 0))));
-check("…and without moving the shelf", (await fresh.page.evaluate(() => JSON.stringify(window.__db.parts.map((p) => p.quantity)))) === shelfBefore);
+check(
+  "…taking exactly what the visit used off the shelf",
+  (await fresh.page.evaluate(() => JSON.stringify(window.__db.parts.map((p) => p.quantity)))) ===
+    JSON.stringify(JSON.parse(shelfBefore).map((q, i) => (i === 0 ? q - 5 : i === 1 ? q - 1 : q)))
+);
 report(fresh.errors);
 await fresh.close();

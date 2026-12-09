@@ -4,21 +4,14 @@
 // the actual shelf math and the saved record.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
 const app = await launchApp(FIXTURE);
 const { page, base } = app;
 
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(300);
-
-await page.click('[data-act="log-service"]');
-await page.waitForSelector(".picker-list");
-await page.click('.picker-option:has-text("Log service already done")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Log a service already done");
 await page.fill('[data-list-rows="items"] [data-item-title]', "Coolant flush");
 await page.click("[data-parts-add]");
 await page.selectOption("[data-part-id]", "p3");

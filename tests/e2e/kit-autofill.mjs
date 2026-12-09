@@ -4,7 +4,7 @@
 // clobbers rows someone's already started on.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { launchApp, check, report } from "../helpers/serve.mjs";
+import { launchApp, check, report, startService } from "../helpers/serve.mjs";
 
 const FIXTURE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures", "standard.mjs");
 
@@ -48,13 +48,7 @@ await page.click('.modal button:text-is("Cancel")');
 
 // List field (openCompletedServiceForm's "items") -- picking the suggestion
 // exercises the actual dropdown-pick path, not just typing.
-await page.goto(`${base}?vehicle=v1`, { waitUntil: "networkidle" });
-await page.waitForSelector(".hero-figure");
-await page.waitForTimeout(400);
-await page.click('[data-act="log-service"]');
-await page.waitForSelector(".picker-list");
-await page.click('.picker-option:has-text("Log service already done")');
-await page.waitForSelector(".modal");
+await startService(page, base, "Blue Odyssey", "Log a service already done");
 await page.fill('[data-list-rows="items"] [data-item-title]', "Oil change");
 await page.dispatchEvent('[data-list-rows="items"] [data-item-title]', "input");
 await page.waitForTimeout(150);

@@ -437,7 +437,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  /* minmax(0, ...) so a long figure can't widen its column past a narrow
+     phone's screen -- plain 1fr never shrinks below its content. */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
@@ -454,6 +456,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 
 .stat-value {
+  /* A long one ("206.7 MPG") puts its unit on a second line rather than
+     spilling out of the cell. */
+  overflow-wrap: anywhere;
   font-weight: 700;
   font-size: 1.05rem;
   font-variant-numeric: tabular-nums;
@@ -1270,18 +1275,21 @@ input[type="file"] {
 
 /* Sits under the vehicle list on the dashboard, so it needs a heading of its
    own and a rule above it to separate the two. */
-#coming-up {
+#coming-up,
+#open-services {
   margin-top: 28px;
   padding-top: 20px;
   border-top: 1px solid var(--border);
 }
 
-#coming-up h2 {
+#coming-up h2,
+#open-services h2 {
   font-size: 1.15rem;
   margin: 0 0 12px;
 }
 
-#coming-up h2 .emoji { margin-right: 6px; }
+#coming-up h2 .emoji,
+#open-services h2 .emoji { margin-right: 6px; }
 
 /* A count that opens. Coloured by what it counts, so how bad it is reads
    before the number does. */
@@ -1440,3 +1448,9 @@ input[type="file"] {
 
 /* Undo on a hand-logged entry in a part's history. */
 .undo-btn { margin-top: 4px; }
+
+/* Which stage a service not yet done is at. */
+.stage-line.scheduled { color: var(--green); font-weight: 600; }
+
+/* The garage's own + Service / + Fill-up, above the vehicles. */
+.garage-actions { margin-bottom: 14px; }
