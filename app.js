@@ -1036,16 +1036,25 @@ function mountComingUp(vehiclesPromise) {
   });
 
   loadGarage(vehiclesPromise, { lean: true })
-    .then(async (loaded) => {
+    .then((loaded) => {
       Object.assign(state, loaded, { loaded: true });
-      // The one-time move to counting what's physically on the shelf, if this
-      // garage hasn't made it yet -- the shelf is re-read if it changed.
-      if (await ensurePhysicalStock({ changed: true })) {
-        const partSnap = await getDocs(collection(db, "parts"));
-        state.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      }
       renderComingUp(state);
       renderOpenServices(state);
+      // The one-time move to counting what's physically on the shelf, if this
+      // garage hasn't made it yet. It runs after the screen is drawn rather
+      // than before: it's a server read on every visit (and a transaction per
+      // part the first time), which on a weak connection kept Coming Up on
+      // "Loading…" for as long as it took. The shelf is re-read and redrawn
+      // only if a count actually changed.
+      ensurePhysicalStock({ changed: true })
+        .then(async (changed) => {
+          if (!changed) return;
+          const partSnap = await getDocs(collection(db, "parts"));
+          state.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+          renderComingUp(state);
+          renderOpenServices(state);
+        })
+        .catch((err) => console.warn("Couldn't refresh the shelf after moving it to physical counts", err));
     })
     .catch((err) => {
       // A dashboard that can't plan is still a usable dashboard, so this says
