@@ -65,8 +65,8 @@ await page.waitForFunction(() => (window.__db["vehicles/v2/services"] || []).som
 await page.goto(`${base}?vehicle=v2`);
 const row = `.service-row:has(.row-title-text:text-is("Wiper blades"))`;
 await page.click(`${row} [data-act="schedule-service"]`);
-await page.fill("#field-dueOn", "2030-03-01");
-await page.click('.modal button:text-is("Save changes")');
+await page.fill("#field-scheduleOn", "2030-03-01");
+await page.click(".modal #form-submit");
 const saved = await page
   .waitForFunction(
     () => (window.__db["vehicles/v2/services"] || []).some((s) => s.title === "Wiper blades" && s.committed === true),

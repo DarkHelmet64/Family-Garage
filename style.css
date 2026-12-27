@@ -1614,3 +1614,30 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
   font-size: 1rem;
   margin-right: 10px;
 }
+
+/* Schedule a day: tick the plans to book for one day. */
+.check-list { gap: 0; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.check-line {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  min-height: 56px;
+  border-bottom: 1px solid var(--line2);
+  cursor: pointer;
+}
+.check-line:last-child { border-bottom: 0; }
+.check-line input { width: 22px; height: 22px; margin: 0; flex: none; accent-color: var(--brand); }
+.need-row.short .row-meta strong { color: var(--amber); }
+.ok-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--green-bg);
+  color: var(--green);
+  font-weight: 700;
+}
+.section-title.row-title { display: flex; align-items: center; justify-content: space-between; }

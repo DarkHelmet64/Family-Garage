@@ -69,6 +69,7 @@ import {
   shortageVendors,
   consumedBy,
   neededBy,
+  plannedFor,
   setAsideByPart,
   committedByPart,
   committedFor,
@@ -1093,7 +1094,7 @@ function mountComingUp(vehiclesPromise) {
     renderComingUp(state);
     renderOpenServices(state);
   };
-  const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due"]);
+  const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due", "schedule-day"]);
 
   $app.addEventListener("click", (event) => {
     const target = event.target.closest("[data-act]");
@@ -1694,6 +1695,26 @@ async function handleGarageAction(action, id, state) {
     return false;
   }
 
+  if (action === "schedule-day") {
+    // Whichever vehicle has plans -- the one picked on the Service page if
+    // it has, or asked when more than one does.
+    const withPlans = state.vehicles.filter((vehicle) => (vehicle.services || []).some(isPlanned));
+    if (!withPlans.length) {
+      await openAlertModal("Nothing's planned yet. Plan a job first, then pick a day for it here.");
+      return false;
+    }
+    const vehicleId =
+      (id && withPlans.some((vehicle) => vehicle.id === id) && id) ||
+      (withPlans.length === 1
+        ? withPlans[0].id
+        : await openPickerModal({
+            title: "Schedule a day for…",
+            options: [...withPlans].sort(byVehicleName).map((vehicle) => ({ value: vehicle.id, label: vehicle.name })),
+          }));
+    if (!vehicleId) return false;
+    return openScheduleDaySheet(await loadVehicleWorkspace(vehicleId), []);
+  }
+
   const [vehicleId, recordId] = String(id || "").split("|");
   const ws = await loadVehicleWorkspace(vehicleId);
   if (action === "plan-due") {
@@ -1712,8 +1733,8 @@ async function handleGarageAction(action, id, state) {
   }
   const service = ws.services.find((candidate) => candidate.id === recordId);
   if (!service) return false;
-  if (action === "done-open") return openCompletedServiceForm(ws, service, ws.odometerMiles, { completing: true });
-  if (action === "schedule-open") return openScheduleServiceForm(ws, service, ws.odometerMiles, { stage: "scheduled" });
+  if (action === "done-open") return finishService(ws, service);
+  if (action === "schedule-open") return openScheduleDaySheet(ws, [service.id]);
   return service.status === "done"
     ? openCompletedServiceForm(ws, service, ws.odometerMiles)
     : openScheduleServiceForm(ws, service, ws.odometerMiles);
@@ -1795,7 +1816,202 @@ function renderOpenServices(state) {
   };
   bodyEl.innerHTML =
     (scheduled.length ? `<div class="section-title">Scheduled</div><div class="list">${scheduled.map(rowHtml).join("")}</div>` : "") +
-    (planned.length ? `<div class="section-title">Planned</div><div class="list">${planned.map(rowHtml).join("")}</div>` : "");
+    (planned.length
+      ? `<div class="section-title row-title">Planned
+          <button class="secondary small" data-act="schedule-day" data-id="${escapeHtml(state.serviceVehicle || "")}">Schedule a day</button>
+        </div><div class="list">${planned.map(rowHtml).join("")}</div>`
+      : "");
+}
+
+// ---------------------------------------------------------------------------
+// Schedule a day: one or more of a vehicle's plans, booked for the same day
+//
+// Booking takes each job's parts off the shelf (see takenFor), so the sheet
+// adds up what the ticked jobs need against what's there, part by part, and
+// won't book a day the shelf can't cover. A short part gets Bought, which
+// logs the purchase and comes straight back here with the ticks kept.
+// ---------------------------------------------------------------------------
+
+const isPlanned = (service) => service.status !== "done" && !isCommitted(service);
+
+async function openScheduleDaySheet(ws, preselect = []) {
+  let picked = new Set(preselect);
+  let on = "";
+  for (;;) {
+    const plans = ws.services.filter(isPlanned).sort((a, b) => String(a.title || "").localeCompare(String(b.title || "")));
+    if (!plans.length) {
+      await openAlertModal(`Nothing's planned for ${ws.vehicle.name}.`);
+      return false;
+    }
+    const result = await scheduleDayModal(ws, plans, picked, on);
+    if (!result) return false;
+    ({ picked, on } = result);
+    if (result.buy) {
+      const part = ws.parts.find((candidate) => candidate.id === result.buy.partId);
+      if (part && (await openPurchaseForm(part, ws, { quantity: result.buy.short }))) {
+        const partSnap = await getDocs(collection(db, "parts"));
+        ws.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      }
+      continue;
+    }
+
+    const jobs = plans.filter((service) => picked.has(service.id));
+    await ensurePhysicalStock();
+    for (const service of jobs) {
+      const before = takenFor(service);
+      const update = { committed: true, dueOn: on, reserved: false };
+      await updateDoc(doc(db, "vehicles", ws.id, "services", service.id), update);
+      await applyPartUsage(before, takenFor({ ...service, ...update }), { vehicleId: ws.id, title: service.title });
+    }
+    await recomputeSummary(ws.id);
+    showToast(
+      jobs.length > 1
+        ? `${jobs.length} jobs scheduled for ${formatISO(on, { withYear: "auto" })}`
+        : `${jobs[0].title} scheduled for ${formatISO(on, { withYear: "auto" })}`
+    );
+    return true;
+  }
+}
+
+// What the ticked jobs take from the shelf, per part, against what's there.
+function scheduleDayNeeds(ws, plans, picked) {
+  const chosen = plans.filter((service) => picked.has(service.id));
+  const catalogue = partsCatalogue(ws, ...chosen);
+  const need = new Map();
+  for (const service of chosen) {
+    for (const used of plannedFor(service)) {
+      const entry = need.get(used.partId) || { partId: used.partId, name: used.name, unit: used.unit, quantity: 0 };
+      entry.quantity += Number(used.quantity) || 0;
+      need.set(used.partId, entry);
+    }
+  }
+  return [...need.values()]
+    .map((entry) => {
+      const part = catalogue.find((candidate) => candidate.id === entry.partId);
+      if (!part || partKind(part) === "tool") return null;
+      const have = roundQty(part.onShelf);
+      return { ...entry, name: part.name || entry.name, unit: part.unit || entry.unit || "each", have, short: roundQty(Math.max(0, entry.quantity - part.onShelf)) };
+    })
+    .filter(Boolean);
+}
+
+function scheduleDayModal(ws, plans, picked, on) {
+  return new Promise((resolve) => {
+    const overlay = buildModal(
+      `
+        <h2>Schedule a day</h2>
+        <p class="hint">${escapeHtml(ws.vehicle.name)} · the jobs you tick come off the plan list and their parts come off the shelf.</p>
+        <div class="form-grid">
+          <div class="field">
+            <label for="field-scheduleOn">Day you'll do it</label>
+            <input id="field-scheduleOn" type="date" value="${escapeHtml(on)}" />
+          </div>
+        </div>
+        <div class="section-title">Plans to do that day</div>
+        <div class="list check-list">
+          ${plans
+            .map((service) => {
+              const parts = service.partsFrom === "shop" ? "The shop supplies the parts" : neededBy(service).length ? partsSummary(neededBy(service)) : "No parts";
+              return `<label class="check-line">
+                <input type="checkbox" data-plan="${escapeHtml(service.id)}" ${picked.has(service.id) ? "checked" : ""} />
+                <span class="row-main">
+                  <span class="row-title-text">${escapeHtml(service.title || "Service")}</span>
+                  <span class="row-meta">${escapeHtml(parts)}</span>
+                </span>
+              </label>`;
+            })
+            .join("")}
+        </div>
+        <div id="schedule-needs"></div>
+        <p class="form-error" id="form-error" hidden></p>
+        <div class="modal-actions">
+          <button class="secondary" id="form-cancel">Cancel</button>
+          <button id="form-submit">Schedule</button>
+        </div>
+      `,
+      { onDismiss: () => resolve(null) }
+    );
+    const dateEl = overlay.querySelector("#field-scheduleOn");
+    const errorEl = overlay.querySelector("#form-error");
+    const submitEl = overlay.querySelector("#form-submit");
+    const current = () => ({
+      picked: new Set([...overlay.querySelectorAll("[data-plan]:checked")].map((el) => el.dataset.plan)),
+      on: dateEl.value,
+    });
+    const finish = (value) => {
+      overlay.remove();
+      resolve(value);
+    };
+    const draw = () => {
+      const { picked: now } = current();
+      const needs = scheduleDayNeeds(ws, plans, now);
+      overlay.querySelector("#schedule-needs").innerHTML = needs.length
+        ? `<div class="section-title">Parts that come off the shelf</div>
+           <div class="list">${needs
+             .map(
+               (need) => `<div class="row need-row${need.short ? " short" : ""}">
+                 <div class="row-main">
+                   <span class="row-title-text">${escapeHtml(need.name)}</span>
+                   <span class="row-meta">Need ${roundQty(need.quantity)} ${escapeHtml(need.unit)} · ${need.have} on the shelf${
+                     need.short ? ` · <strong>short ${need.short}</strong>` : ""
+                   }</span>
+                 </div>
+                 <div class="row-side">${
+                   need.short
+                     ? `<button class="secondary small" data-buy="${escapeHtml(need.partId)}" data-short="${need.short}">Bought</button>`
+                     : `<span class="ok-mark" aria-label="On the shelf">✓</span>`
+                 }</div>
+               </div>`
+             )
+             .join("")}</div>`
+        : "";
+      submitEl.textContent = now.size > 1 ? `Schedule ${now.size} jobs` : "Schedule";
+    };
+    overlay.addEventListener("change", (event) => {
+      if (event.target.matches("[data-plan]")) {
+        errorEl.hidden = true;
+        draw();
+      }
+    });
+    overlay.addEventListener("click", (event) => {
+      const buy = event.target.closest("[data-buy]");
+      if (buy) finish({ ...current(), buy: { partId: buy.dataset.buy, short: Number(buy.dataset.short) } });
+    });
+    overlay.querySelector("#form-cancel").addEventListener("click", () => finish(null));
+    submitEl.addEventListener("click", () => {
+      const now = current();
+      const short = scheduleDayNeeds(ws, plans, now.picked).filter((need) => need.short > 0);
+      const error = !now.picked.size
+        ? "Tick at least one plan."
+        : !now.on
+          ? "Pick the day you'll do it."
+          : short.length
+            ? `Not enough on the shelf: ${short.map((need) => need.name).join(", ")}. Tap Bought if you have it now, or untick that plan.`
+            : null;
+      if (error) {
+        errorEl.textContent = error;
+        errorEl.hidden = false;
+        return;
+      }
+      finish(now);
+    });
+    draw();
+  });
+}
+
+// Mark done. Other jobs booked for the same day on the same vehicle were most
+// likely done on the same trip, so they come along as one visit -- a line
+// taken off stays on the list. On its own, it's the job's own sheet.
+function finishService(ws, service) {
+  const sameDay =
+    isCommitted(service) && service.dueOn
+      ? ws.services.filter((other) => other.status !== "done" && isCommitted(other) && other.dueOn === service.dueOn)
+      : [];
+  if (sameDay.length > 1) {
+    const ordered = [service, ...sameDay.filter((other) => other.id !== service.id)];
+    return openCompletedServiceForm(ws, null, ws.odometerMiles, { folding: ordered });
+  }
+  return openCompletedServiceForm(ws, service, ws.odometerMiles, { completing: true });
 }
 
 // What each vehicle's own schedule says is overdue or due soon and isn't
@@ -2510,7 +2726,7 @@ async function logPartPurchase(part, payload) {
   await recordPurchase(part, payload);
 }
 
-async function openPurchaseForm(part, state) {
+async function openPurchaseForm(part, state, { quantity = null } = {}) {
   const values = await openFormModal({
     title: `Log a purchase`,
     hint: `Adds to ${part.name}'s shelf count and keeps a dated record of what it cost.`,
@@ -2525,6 +2741,7 @@ async function openPurchaseForm(part, state) {
         inputmode: "decimal",
         half: true,
         placeholder: "4",
+        value: quantity != null ? String(roundQty(quantity)) : "",
       },
       {
         name: "totalCost",
@@ -2563,6 +2780,7 @@ async function openPurchaseForm(part, state) {
     notes: values.notes || null,
   });
   showToast("Purchase logged");
+  return true;
 }
 
 // Using something straight off the shelf -- topping up washer fluid, a few
@@ -3936,14 +4154,12 @@ function handleVehicleAction(action, id, state) {
         ? openCompletedServiceForm(state, service, odometerMiles)
         : openScheduleServiceForm(state, service, odometerMiles);
     }
-    case "complete-service":
-      return openCompletedServiceForm(state, state.services.find((s) => s.id === id) || null, odometerMiles, {
-        completing: true,
-      });
-    case "schedule-service": {
+    case "complete-service": {
       const service = state.services.find((s) => s.id === id);
-      return service ? openScheduleServiceForm(state, service, odometerMiles, { stage: "scheduled" }) : null;
+      return service ? finishService(state, service) : null;
     }
+    case "schedule-service":
+      return openScheduleDaySheet(state, [id]);
     case "vehicle-menu":
       return openVehicleMenu(state);
     case "toggle-fillups":
