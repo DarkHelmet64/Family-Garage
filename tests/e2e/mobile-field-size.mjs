@@ -43,14 +43,14 @@ await screen("log a purchase", "?parts", click("[data-act=log-purchase] >> nth=0
 await screen("add a vehicle", "?new");
 await screen("log a fill-up", "?vehicle=v1", click("[data-act=log-fuel]"));
 await screen(
-  "plan a service from the garage, with a part row",
-  "",
+  "plan a service from the Service tab, with a part row",
+  "?service",
   click("[data-act=garage-service]"),
   click('.picker-option:has-text("Blue Odyssey")'),
   click('.picker-option:has-text("Plan or schedule a service")'),
   click("[data-parts-add]")
 );
-await screen("log a fill-up from the garage", "", click("[data-act=garage-fillup]"), click('.picker-option:has-text("Blue Odyssey")'));
+await screen("log a fill-up from the garage", "", click(".vehicle-card:has-text('Blue Odyssey') [data-act=garage-fillup]"));
 await screen("schedule page", "?vehicle=v1&schedule", click("[data-act=add-plan]"));
 await screen("service names", "?names", click("[data-act=add-name]"));
 await screen(

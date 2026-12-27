@@ -29,7 +29,8 @@ export function sortFillupsAscending(fillups) {
 //   3 - also carries how far it's driven a day and when each job was last
 //       done, so the garage's look-ahead needn't read every fill-up and
 //       finished service to work them out
-export const STATS_VERSION = 3;
+//   4 - also carries the date of the last fill-up, for the garage's fuel button
+export const STATS_VERSION = 4;
 
 // ---------------------------------------------------------------------------
 // Outliers

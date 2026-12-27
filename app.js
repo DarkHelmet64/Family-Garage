@@ -122,6 +122,8 @@ const isSchedulePage = params.has("schedule");
 const isPartsPage = params.has("parts");
 const isPurchasesPage = params.has("purchases");
 const isNamesPage = params.has("names");
+const isServicePage = params.has("service");
+const isHistoryPage = params.has("history");
 
 // Common services, offered as a datalist so the same wording gets reused across
 // vehicles instead of "Oil change" / "oil chg" / "Oil".
@@ -149,7 +151,10 @@ const SERVICE_SUGGESTIONS = [
 function route() {
   if (isConfigMissing()) {
     renderConfigMissing();
-  } else if (isNewVehiclePage) {
+    return;
+  }
+  mountTabs(currentTab());
+  if (isNewVehiclePage) {
     renderNewVehicleView();
   } else if (isPartsPage) {
     renderPartsView();
@@ -157,6 +162,10 @@ function route() {
     renderPurchasesView();
   } else if (isNamesPage) {
     renderServiceNamesView();
+  } else if (isServicePage) {
+    renderServiceView();
+  } else if (isHistoryPage) {
+    renderHistoryView();
   } else if (vehicleId && isSchedulePage) {
     renderScheduleView(vehicleId);
   } else if (vehicleId) {
@@ -164,6 +173,55 @@ function route() {
   } else {
     renderGarageView();
   }
+}
+
+// ---------------------------------------------------------------------------
+// The tab bar
+//
+// Four places, the same on every page: a bar along the bottom of a phone, a
+// sidebar down the left of a wider screen. It lives outside #app, so a page
+// redrawing itself never takes the way out with it. Each is a plain link --
+// every page is its own URL, as it always was, so Back and bookmarks work.
+// ---------------------------------------------------------------------------
+
+const TAB_ICONS = {
+  garage: '<path d="M3 10l9-6 9 6v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M7 21v-7h10v7"/>',
+  service: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/>',
+  inventory: '<path d="M21 8l-9-5-9 5 9 5z"/><path d="M3 8v8l9 5 9-5V8"/><path d="M12 13v8"/>',
+  history: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+};
+
+const TABS = [
+  { key: "garage", label: "Garage", href: "./" },
+  { key: "service", label: "Service", href: "?service" },
+  { key: "inventory", label: "Inventory", href: "?parts" },
+  { key: "history", label: "History", href: "?history" },
+];
+
+function currentTab() {
+  if (isServicePage || isSchedulePage || isNamesPage) return "service";
+  if (isPartsPage || isPurchasesPage) return "inventory";
+  if (isHistoryPage) return "history";
+  return "garage";
+}
+
+function mountTabs(current) {
+  if (document.getElementById("tabs")) return;
+  const nav = document.createElement("nav");
+  nav.id = "tabs";
+  nav.className = "tabs";
+  nav.setAttribute("aria-label", "Main");
+  nav.innerHTML =
+    `<div class="tabs-brand">Family Garage</div>` +
+    TABS.map(
+      (tab) => `<a href="${tab.href}" data-tab="${tab.key}"${tab.key === current ? ' aria-current="page"' : ""}>
+        <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${TAB_ICONS[tab.key]}</svg>
+        <span>${tab.label}</span>
+      </a>`
+    ).join("");
+  document.body.appendChild(nav);
+  document.body.classList.add("has-tabs");
 }
 
 function isConfigMissing() {
@@ -203,66 +261,58 @@ function vehicleSubtitle(data) {
 function renderGarageView() {
   $app.innerHTML = `
     <div class="page-head">
-      <h1><span class="emoji">🚗</span>Family Garage</h1>
+      <h1>Garage</h1>
       <button class="ghost" id="more-btn">More</button>
     </div>
-    <div class="action-row garage-actions">
-      <button class="service-btn" data-act="garage-service">🔧 + Service</button>
-      <button class="fuel-btn" data-act="garage-fillup">⛽ + Fill-up</button>
-    </div>
     <div id="vehicle-list"><p class="loading">Loading…</p></div>
-    <div class="action-row">
-      <a class="btn shelf-btn" href="?parts">🔩 Inventory · Parts &amp; supplies</a>
-    </div>
-    <section id="open-services" hidden>
-      <h2><span class="emoji">🗂️</span>Planned &amp; scheduled</h2>
-      <div id="open-services-body"></div>
-    </section>
     <section id="coming-up" hidden>
-      <h2><span class="emoji">📅</span>Coming up</h2>
+      <h2>Coming up</h2>
       <div id="coming-up-body"><p class="loading small">Reading the whole garage…</p></div>
     </section>
   `;
 
   document.getElementById("more-btn").addEventListener("click", openGarageMenu);
+  const listEl = document.getElementById("vehicle-list");
+  watchVehicles((vehicles) => {
+    document.getElementById("coming-up").hidden = !vehicles.length;
+    if (!vehicles.length) {
+      listEl.innerHTML = `
+        <p class="empty">No vehicles yet.</p>
+        <div class="single-action"><a class="btn" href="?new">+ Add a vehicle</a></div>
+      `;
+      return;
+    }
+    listEl.innerHTML = vehicles.map(vehicleCardHtml).join("");
+    refreshStaleSummaries(vehicles);
+    listEl.querySelectorAll(".vehicle-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        location.search = `?vehicle=${row.dataset.id}`;
+      });
+    });
+  }, listEl);
+}
 
-  // Coming up rides on this listener's own first snapshot instead of reading
-  // the vehicles collection a second time -- resolved once, from whichever
-  // fires first: real data, an empty garage, or a read error. Later live
-  // updates to the card list don't re-resolve it; Coming Up is a one-shot
-  // read, same as it's always been.
+// The vehicles, live, for a screen that also works out what's coming up.
+// Coming up rides on this listener's own first snapshot instead of reading
+// the vehicles collection a second time -- resolved once, from whichever
+// fires first: real data, an empty garage, or a read error. Later live
+// updates to the list don't re-resolve it; Coming up is a one-shot read,
+// same as it's always been.
+function watchVehicles(onVehicles, listEl) {
   let resolveVehicles;
   const firstVehiclesSnapshot = new Promise((resolve) => {
     resolveVehicles = resolve;
   });
   mountComingUp(firstVehiclesSnapshot);
 
-  const listEl = document.getElementById("vehicle-list");
   offerReloadIfStuck(listEl);
   onSnapshot(
     collection(db, "vehicles"),
     (snap) => {
-      document.getElementById("coming-up").hidden = snap.empty;
-      if (snap.empty) {
-        listEl.innerHTML = `
-          <p class="empty">No vehicles yet.</p>
-          <div class="single-action"><a class="btn" href="?new">+ Add a vehicle</a></div>
-        `;
-        resolveVehicles([]);
-        return;
-      }
       const vehicles = [];
       snap.forEach((docSnap) => vehicles.push({ id: docSnap.id, ...docSnap.data() }));
       vehicles.sort(byVehicleName);
-
-      listEl.innerHTML = vehicles.map(vehicleCardHtml).join("");
-      refreshStaleSummaries(vehicles);
-      listEl.querySelectorAll(".vehicle-row").forEach((row) => {
-        row.addEventListener("click", () => {
-          location.search = `?vehicle=${row.dataset.id}`;
-        });
-      });
-
+      onVehicles(vehicles);
       resolveVehicles(vehicles);
     },
     (err) => {
@@ -274,7 +324,8 @@ function renderGarageView() {
 
 // The garage list reads only the vehicle documents -- the MPG and next-service
 // figures on them are kept up to date by recomputeSummary() on every write, so
-// showing ten vehicles is one query rather than thirty.
+// showing ten vehicles is one query rather than thirty. Its right-hand end is
+// a fill-up for that vehicle, one tap from opening the app at the pump.
 function vehicleCardHtml(vehicle) {
   const subtitle = vehicleSubtitle(vehicle);
   const next = vehicle.nextService || null;
@@ -282,29 +333,57 @@ function vehicleCardHtml(vehicle) {
     ? serviceStatus({ ...next, status: "scheduled" }, { odometerMiles: vehicle.odometerMiles ?? null })
     : null;
 
-  // Overdue and due-soon work already get full treatment in the "Coming up"
-  // section below; repeating it here would just be noise.
-  const pressing = status?.key === "overdue" || status?.key === "soon";
-
-  const serviceLine =
-    next && !pressing
-      ? `<span class="vehicle-service ${status.key}">${escapeHtml(next.title)} · ${escapeHtml(dueSummary(next, vehicle.odometerMiles ?? null))}</span>`
-      : "";
+  const serviceLine = next
+    ? `<span class="vehicle-service ${status.key}">${escapeHtml(next.title)} · ${escapeHtml(dueSummary(next, vehicle.odometerMiles ?? null))}</span>`
+    : "";
+  const lastFill = vehicle.lastFilledOn ? formatISO(vehicle.lastFilledOn, { withYear: "auto" }) : null;
 
   return `
-    <div class="card vehicle-row" data-id="${vehicle.id}">
-      <div class="vehicle-main">
-        <span class="vehicle-name">${escapeHtml(vehicle.name)}</span>
-        ${subtitle ? `<span class="vehicle-sub">${escapeHtml(subtitle)}</span>` : ""}
-        ${serviceLine}
+    <div class="card vehicle-card">
+      <div class="vehicle-row" data-id="${vehicle.id}" role="link" tabindex="0">
+        <div class="vehicle-main">
+          <span class="vehicle-name">${escapeHtml(vehicle.name)}</span>
+          ${subtitle ? `<span class="vehicle-sub">${escapeHtml(subtitle)}</span>` : ""}
+          ${serviceLine}
+        </div>
+        <div class="vehicle-stats">
+          <span class="stat-big">${formatMpg(vehicle.avgMpg ?? null)}</span>
+          <span class="stat-label">avg MPG</span>
+          <span class="stat-odo">${formatMiles(vehicle.odometerMiles ?? null)}</span>
+        </div>
       </div>
-      <div class="vehicle-stats">
-        <span class="stat-big">${formatMpg(vehicle.avgMpg ?? null)}</span>
-        <span class="stat-label">avg MPG</span>
-        <span class="stat-odo">${formatMiles(vehicle.odometerMiles ?? null)}</span>
-      </div>
+      <button class="vehicle-fuel" data-act="garage-fillup" data-id="${vehicle.id}"
+              aria-label="Log a fill-up for ${escapeHtml(vehicle.name)}">
+        <span class="fuel-icon" aria-hidden="true">⛽</span>
+        <span class="fuel-label">Fill-up</span>
+        ${lastFill ? `<span class="fuel-last">${escapeHtml(lastFill)}</span>` : ""}
+      </button>
     </div>
   `;
+}
+
+// ---------------------------------------------------------------------------
+// Service: everything planned, scheduled and due, across the garage
+// ---------------------------------------------------------------------------
+
+function renderServiceView() {
+  $app.innerHTML = `
+    <div class="page-head">
+      <h1>Service</h1>
+      <button data-act="garage-service">+ New service</button>
+    </div>
+    <div id="service-vehicles" class="chip-row" hidden></div>
+    <section id="open-services" class="bare">
+      <div id="open-services-body"><p class="loading small">Reading the whole garage…</p></div>
+    </section>
+    <section id="due-list" hidden>
+      <h2>Due by the schedule</h2>
+      <div id="due-body"></div>
+    </section>
+    <p class="hint service-foot">Each vehicle's own schedule, and the jobs it's done, are on its page in
+      the <a href="./">Garage</a>. <a href="?names">Service names</a> keeps the wording the same across vehicles.</p>
+  `;
+  mountComingUp(null);
 }
 
 // "due Sep 4 · in 12 days", "due at 52,000 mi · 340 mi away", or both.
@@ -1003,6 +1082,8 @@ function mountComingUp(vehiclesPromise) {
     // null means every vendor -- set to one to narrow the shelf list to just
     // what a single trip to that store would cover.
     buyVendorFilter: null,
+    // The Service page's vehicle chips: null is every vehicle.
+    serviceVehicle: null,
   };
 
   // Everything on this screen that starts or moves a service or fill-up
@@ -1022,6 +1103,10 @@ function mountComingUp(vehiclesPromise) {
       if (state.expanded.has(key)) state.expanded.delete(key);
       else state.expanded.add(key);
       renderComingUp(state);
+    } else if (target.dataset.act === "service-vehicle") {
+      const id = target.dataset.id || null;
+      state.serviceVehicle = state.serviceVehicle === id ? null : id;
+      renderOpenServices(state);
     } else if (target.dataset.act === "filter-vendor") {
       const vendor = target.dataset.id || null;
       state.buyVendorFilter = state.buyVendorFilter === vendor ? null : vendor;
@@ -1363,7 +1448,7 @@ async function getBookedServices() {
 
 function renderComingUp(state) {
   const bodyEl = document.getElementById("coming-up-body");
-  if (!state.loaded) return;
+  if (!bodyEl || !state.loaded) return;
 
   const today = new Date();
   const { overdue, soon } = upcomingWork(state.vehicles, { today });
@@ -1580,7 +1665,8 @@ async function pickVehicle(state, title) {
 async function handleGarageAction(action, id, state) {
   await garageReady(state);
   if (action === "garage-fillup") {
-    const vehicleId = await pickVehicle(state, "Log a fill-up for…");
+    // A vehicle card's own fuel button says which; anywhere else asks.
+    const vehicleId = id || (await pickVehicle(state, "Log a fill-up for…"));
     if (!vehicleId) return false;
     const ws = await loadVehicleWorkspace(vehicleId);
     return openFillupForm(ws, null);
@@ -1645,18 +1731,37 @@ function garageReady(state) {
 // Everything planned or scheduled across the garage: scheduled first, soonest
 // first, then planned. Each row opens its sheet; the buttons move it on.
 function renderOpenServices(state) {
-  const section = document.getElementById("open-services");
   const bodyEl = document.getElementById("open-services-body");
-  if (!section || !bodyEl || !state.loaded) return;
-  const rows = state.vehicles.flatMap((vehicle) =>
+  if (!bodyEl || !state.loaded) return;
+  const vehicles = [...state.vehicles].sort(byVehicleName);
+  if (state.serviceVehicle && !vehicles.some((vehicle) => vehicle.id === state.serviceVehicle)) state.serviceVehicle = null;
+  const shown = (vehicleId) => !state.serviceVehicle || state.serviceVehicle === vehicleId;
+
+  const chipsEl = document.getElementById("service-vehicles");
+  if (chipsEl) {
+    chipsEl.hidden = vehicles.length < 2;
+    chipsEl.innerHTML = [{ id: "", name: "All" }, ...vehicles]
+      .map(
+        (vehicle) => `<button class="chip" data-act="service-vehicle" data-id="${escapeHtml(vehicle.id)}"
+          aria-pressed="${(state.serviceVehicle || "") === vehicle.id}">${escapeHtml(vehicle.name)}</button>`
+      )
+      .join("");
+  }
+  renderDueList(state, shown);
+
+  const rows = vehicles.flatMap((vehicle) =>
     (vehicle.services || [])
       .filter((service) => service.status !== "done")
       .map((service) => ({ service, vehicle }))
-  );
-  section.hidden = !state.vehicles.length;
+  ).filter(({ vehicle }) => shown(vehicle.id));
+  if (!vehicles.length) {
+    bodyEl.innerHTML = `<p class="empty small">No vehicles yet. <a href="?new">Add one</a> to start.</p>`;
+    return;
+  }
   if (!rows.length) {
-    bodyEl.innerHTML = `<p class="empty small">Nothing planned. <strong>🔧 + Service</strong> above plans one, or
-      <strong>Plan</strong> on anything coming up below.</p>`;
+    bodyEl.innerHTML = `<div class="section-title">Planned</div>
+      <p class="empty small">Nothing planned. <strong>+ New service</strong> plans one, or
+      <strong>Plan</strong> on anything due below.</p>`;
     return;
   }
   const scheduled = rows
@@ -1691,6 +1796,223 @@ function renderOpenServices(state) {
   bodyEl.innerHTML =
     (scheduled.length ? `<div class="section-title">Scheduled</div><div class="list">${scheduled.map(rowHtml).join("")}</div>` : "") +
     (planned.length ? `<div class="section-title">Planned</div><div class="list">${planned.map(rowHtml).join("")}</div>` : "");
+}
+
+// What each vehicle's own schedule says is overdue or due soon and isn't
+// planned yet -- one flat list, most pressing first, each with Plan.
+function renderDueList(state, shown) {
+  const section = document.getElementById("due-list");
+  const bodyEl = document.getElementById("due-body");
+  if (!section || !bodyEl) return;
+  const { overdue, soon } = upcomingWork(state.vehicles, { today: new Date() });
+  const odometerOf = new Map(state.vehicles.map((vehicle) => [vehicle.id, vehicle.odometerMiles ?? null]));
+  const rows = [...overdue, ...soon].filter((row) => row.source === "schedule" && shown(row.vehicleId));
+  section.hidden = !state.vehicles.length;
+  bodyEl.innerHTML = rows.length
+    ? `<div class="list">${rows
+        .map(
+          (row) => `
+        <div class="row plan-row">
+          <div class="row-main">
+            <span class="row-title-text">${escapeHtml(row.title)}</span>
+            <span class="row-meta">${escapeHtml(row.vehicleName)} · <span class="due-${row.status.key}">${escapeHtml(
+              dueSummary(row, odometerOf.get(row.vehicleId) ?? null)
+            )}</span></span>
+          </div>
+          <div class="row-side">
+            <button class="approve small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>
+          </div>
+        </div>`
+        )
+        .join("")}</div>`
+    : `<p class="empty small">Nothing overdue or due soon.</p>`;
+}
+
+// ---------------------------------------------------------------------------
+// History: everything that's happened, across the garage, newest first
+//
+// Finished services, fill-ups and the shelf's own log, in one list by month.
+// Read once when the page opens and again after an edit -- it's a record to
+// look back over, not something that changes while you watch it.
+// ---------------------------------------------------------------------------
+
+const HISTORY_KINDS = [
+  { key: "all", label: "All" },
+  { key: "service", label: "Service" },
+  { key: "fuel", label: "Fuel" },
+  { key: "parts", label: "Parts" },
+];
+const HISTORY_PAGE = 60;
+
+function renderHistoryView() {
+  $app.innerHTML = `
+    <div class="page-head"><h1>History</h1></div>
+    <div id="history-vehicles" class="chip-row" hidden></div>
+    <div id="history-kinds" class="chip-row"></div>
+    <div id="history-body"><p class="loading">Loading…</p></div>
+  `;
+  const bodyEl = document.getElementById("history-body");
+  offerReloadIfStuck(bodyEl);
+  const state = { vehicles: [], entries: [], vehicle: null, kind: "all", limit: HISTORY_PAGE, loaded: false };
+
+  const load = async () => {
+    const vehicleIdOf = (d) => d.ref.path.split("/")[1];
+    const [vehicleSnap, serviceSnap, fillupSnap, stockSnap] = await Promise.all([
+      getDocs(collection(db, "vehicles")),
+      getDocs(collectionGroup(db, "services")),
+      getDocs(collectionGroup(db, "fillups")),
+      getDocs(collection(db, "purchases")).catch((err) => {
+        console.warn("Couldn't read the parts log", err);
+        return { docs: [] };
+      }),
+    ]);
+    state.vehicles = vehicleSnap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byVehicleName);
+    const nameOf = new Map(state.vehicles.map((vehicle) => [vehicle.id, vehicle.name]));
+    const entries = [];
+    for (const d of serviceSnap.docs) {
+      const service = { id: d.id, ...d.data() };
+      if (service.status !== "done") continue;
+      entries.push({ kind: "service", on: service.servicedOn || "", vehicleId: vehicleIdOf(d), record: service });
+    }
+    for (const d of fillupSnap.docs) {
+      const fillup = { id: d.id, ...d.data() };
+      entries.push({ kind: "fuel", on: fillup.filledOn || "", vehicleId: vehicleIdOf(d), record: fillup });
+    }
+    for (const d of stockSnap.docs) {
+      const entry = { id: d.id, ...d.data() };
+      // A job's own parts already show on its service; the log's
+      // set-aside-and-return steps would just repeat it.
+      if (entry.kind === "job") continue;
+      entries.push({ kind: "parts", on: entry.purchasedOn || "", vehicleId: entry.vehicleId || null, record: entry });
+    }
+    entries.sort((a, b) => b.on.localeCompare(a.on) || (b.record.loggedAt || 0) - (a.record.loggedAt || 0));
+    state.entries = entries.map((entry) => ({ ...entry, vehicleName: nameOf.get(entry.vehicleId) || entry.record.vehicleName || "" }));
+    state.loaded = true;
+    draw();
+  };
+
+  const draw = () => {
+    const vehiclesEl = document.getElementById("history-vehicles");
+    vehiclesEl.hidden = state.vehicles.length < 2;
+    vehiclesEl.innerHTML = [{ id: "", name: "All vehicles" }, ...state.vehicles]
+      .map(
+        (vehicle) => `<button class="chip" data-act="history-vehicle" data-id="${escapeHtml(vehicle.id)}"
+          aria-pressed="${(state.vehicle || "") === vehicle.id}">${escapeHtml(vehicle.name)}</button>`
+      )
+      .join("");
+    document.getElementById("history-kinds").innerHTML = HISTORY_KINDS.map(
+      (kind) => `<button class="chip" data-act="history-kind" data-id="${kind.key}"
+        aria-pressed="${state.kind === kind.key}">${kind.label}</button>`
+    ).join("");
+
+    const shown = state.entries.filter(
+      (entry) => (state.kind === "all" || entry.kind === state.kind) && (!state.vehicle || entry.vehicleId === state.vehicle)
+    );
+    if (!shown.length) {
+      bodyEl.innerHTML = `<p class="empty">Nothing here yet.</p>`;
+      return;
+    }
+    let month = null;
+    let html = "";
+    for (const entry of shown.slice(0, state.limit)) {
+      const label = monthLabel(entry.on);
+      if (label !== month) {
+        html += `${month === null ? "" : "</div>"}<div class="section-title">${escapeHtml(label)}</div><div class="list">`;
+        month = label;
+      }
+      html += historyRowHtml(entry);
+    }
+    html += "</div>";
+    if (shown.length > state.limit) {
+      html += `<div class="single-action"><button class="secondary" data-act="history-more">Show older (${shown.length - state.limit} more)</button></div>`;
+    }
+    bodyEl.innerHTML = html;
+  };
+
+  $app.addEventListener("click", (event) => {
+    const target = event.target.closest("[data-act]");
+    if (!target || !state.loaded) return;
+    const { act, id } = target.dataset;
+    if (act === "history-vehicle") {
+      state.vehicle = state.vehicle === (id || null) ? null : id || null;
+      state.limit = HISTORY_PAGE;
+      draw();
+    } else if (act === "history-kind") {
+      state.kind = id;
+      state.limit = HISTORY_PAGE;
+      draw();
+    } else if (act === "history-more") {
+      state.limit += HISTORY_PAGE;
+      draw();
+    } else if (act === "history-service" || act === "history-fillup") {
+      const [vehicleId, recordId] = String(id).split("|");
+      openHistoryRecord(act, vehicleId, recordId)
+        .then((changed) => changed !== false && load())
+        .catch(reportActionFailure);
+    }
+  });
+
+  load().catch((err) => {
+    bodyEl.innerHTML = `<p class="empty">Couldn't load the history.<br /><span class="hint">${escapeHtml(err.message)}</span></p>`;
+  });
+}
+
+function monthLabel(iso) {
+  const date = isoToDate(iso);
+  if (!date) return "No date";
+  return date.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+}
+
+function historyRowHtml(entry) {
+  const { record } = entry;
+  const day = formatISO(entry.on, { withYear: "auto" });
+  if (entry.kind === "service") {
+    const meta = [entry.vehicleName, day, record.odometerMiles != null ? formatMiles(record.odometerMiles) : null, record.shop || null]
+      .filter(Boolean)
+      .join(" · ");
+    return `
+      <div class="row history-row tappable" data-act="history-service" data-id="${escapeHtml(`${entry.vehicleId}|${record.id}`)}">
+        <span class="history-icon" aria-hidden="true">🔧</span>
+        <div class="row-main">
+          <span class="row-title-text">${escapeHtml(record.title || "Service")}</span>
+          <span class="row-meta">${escapeHtml(meta)}</span>
+        </div>
+        <div class="row-side"><span class="row-amount">${record.costCents ? escapeHtml(formatUSD(record.costCents)) : ""}</span></div>
+      </div>`;
+  }
+  if (entry.kind === "fuel") {
+    const meta = [entry.vehicleName, day, formatGallons(record.gallons ?? null), record.station || null].filter(Boolean).join(" · ");
+    return `
+      <div class="row history-row tappable" data-act="history-fillup" data-id="${escapeHtml(`${entry.vehicleId}|${record.id}`)}">
+        <span class="history-icon" aria-hidden="true">⛽</span>
+        <div class="row-main">
+          <span class="row-title-text">Fill-up${record.fullTank === false ? " (partial)" : ""}</span>
+          <span class="row-meta">${escapeHtml(meta)}</span>
+        </div>
+        <div class="row-side"><span class="row-amount">${record.totalCents ? escapeHtml(formatUSD(record.totalCents)) : ""}</span></div>
+      </div>`;
+  }
+  const meta = [stockEntryLabel(record), day].filter(Boolean).join(" · ");
+  return `
+    <div class="row history-row">
+      <span class="history-icon" aria-hidden="true">📦</span>
+      <div class="row-main">
+        <span class="row-title-text">${escapeHtml(record.partName || "Part")}</span>
+        <span class="row-meta">${escapeHtml(meta)}</span>
+      </div>
+      <div class="row-side"><span class="row-amount">${escapeHtml(stockChangeText(record))}</span></div>
+    </div>`;
+}
+
+// The same sheets a vehicle's own page opens, on that vehicle read fresh.
+async function openHistoryRecord(act, vehicleId, recordId) {
+  const ws = await loadVehicleWorkspace(vehicleId);
+  if (act === "history-fillup") {
+    const fillup = ws.fillups.find((candidate) => candidate.id === recordId);
+    return fillup ? openFillupForm(ws, fillup) : false;
+  }
+  const service = ws.services.find((candidate) => candidate.id === recordId);
+  return service ? openCompletedServiceForm(ws, service, ws.odometerMiles) : false;
 }
 
 // ---------------------------------------------------------------------------
@@ -5193,6 +5515,7 @@ async function recomputeSummary(id) {
     lastDoneByJob: lastDoneByJob(services),
     avgMpg: summary.avgMpg,
     lastMpg: summary.lastMpg,
+    lastFilledOn: fillups.reduce((latest, f) => (f.filledOn && f.filledOn > latest ? f.filledOn : latest), "") || null,
     statsVersion: STATS_VERSION,
     nextService: next
       ? {
