@@ -27,11 +27,11 @@ check("fill-ups read as exactly one collection-group query for both vehicles, no
 const firstComingUp = await comingUp();
 check("Coming Up shows the right overdue/soon counts", /3 overdue/.test(firstComingUp) && /2 due soon/.test(firstComingUp));
 const summaries = await page.evaluate(() =>
-  window.__db.vehicles.map((v) => ({ version: v.statsVersion, hasRate: "milesPerDay" in v, jobs: v.lastDoneByJob }))
+  window.__db.vehicles.map((v) => ({ version: v.statsVersion, hasRate: "milesPerDay" in v, jobs: v.lastDoneByJob, lastFill: v.lastFilledOn }))
 );
 check(
-  "each vehicle's summary is refreshed with miles a day and when each job was last done",
-  summaries.every((s) => s.version === 3 && s.hasRate && s.jobs && typeof s.jobs === "object")
+  "each vehicle's summary is refreshed with miles a day, when each job was last done, and the last fill-up",
+  summaries.every((s) => s.version === 4 && s.hasRate && s.jobs && typeof s.jobs === "object" && /^\d{4}-\d{2}-\d{2}$/.test(s.lastFill || ""))
 );
 
 // 2. Current summaries: only what's still booked, and the schedules.

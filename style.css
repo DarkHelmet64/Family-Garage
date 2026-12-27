@@ -1,31 +1,39 @@
 :root {
-  --bg: #f4f6f8;
+  --bg: #f4f5f7;
   --card: #ffffff;
-  --text: #1c2530;
-  --muted: #6b7684;
-  --border: #e2e6ea;
-  --brand: #2f6fed;
-  --brand-dark: #1f52bd;
-  --green: #1a9c5b;
-  --green-dark: #157f4a;
-  --green-bg: #e7f7ee;
-  --amber: #a35a00;
-  --amber-bg: #fff6e6;
-  --amber-border: #f0d9a8;
-  --red: #d0393c;
-  --red-dark: #ad2c2f;
-  --red-bg: #fdeceb;
-  --red-border: #f3c9c8;
-  --fuel: #7b4bd8;
-  --fuel-dark: #6237bb;
-  /* The other two things you come here to do, alongside the pump's purple and
-     service's blue -- and clear of the green, amber and red, which mean
-     something about a job's state rather than naming a place to go. */
-  --plan: #0e7c86;
-  --plan-dark: #0a626a;
-  --shelf: #a8377e;
-  --shelf-dark: #8c2c69;
-  --radius: 14px;
+  --text: #101828;
+  --muted: #5b6472;
+  --border: #e4e7ec;
+  /* Hairlines inside a card, a step quieter than its edge. */
+  --line2: #eef0f3;
+  --soft: #f2f4f7;
+  /* One accent for everything you can tap. The fuel, plan and shelf colors
+     used to each have their own; they follow the accent now, so a screen
+     reads as one app rather than four colored buttons competing. */
+  --brand: #2350d8;
+  --brand-dark: #1d43b8;
+  --brand-soft: #eaf0ff;
+  --brand-text: #1d43b8;
+  --on-brand: #ffffff;
+  --green: #1b6b3a;
+  --green-dark: #155530;
+  --green-bg: #e8f5ee;
+  --amber: #9a4a06;
+  --amber-bg: #fef3e2;
+  --amber-border: #f3d9ae;
+  --red: #b42318;
+  --red-dark: #912018;
+  --red-bg: #fdecec;
+  --red-border: #f5c8c4;
+  --fuel: var(--brand);
+  --fuel-dark: var(--brand-dark);
+  --plan: var(--brand);
+  --plan-dark: var(--brand-dark);
+  --shelf: var(--brand);
+  --shelf-dark: var(--brand-dark);
+  --radius: 16px;
+  /* Room the tab bar takes at the bottom of a phone screen. */
+  --tabs-height: 64px;
 }
 
 /* The app gets used in driveways and at pumps after dark, so it follows the
@@ -33,29 +41,28 @@
    needs to know which mode it's in. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #12161b;
-    --card: #1b2027;
-    --text: #e9edf2;
-    --muted: #96a0ad;
-    --border: #2b323b;
-    --brand: #5b91ff;
-    --brand-dark: #4479e6;
-    --green: #35b978;
-    --green-dark: #2aa168;
-    --green-bg: #14301f;
-    --amber: #e0a247;
-    --amber-bg: #33260f;
-    --amber-border: #574220;
-    --red: #ef6a6c;
-    --red-dark: #d4595b;
-    --red-bg: #341a1b;
+    --bg: #0f1115;
+    --card: #181b21;
+    --text: #f2f4f7;
+    --muted: #a3abb8;
+    --border: #2a2f38;
+    --line2: #22262e;
+    --soft: #22262e;
+    --brand: #6e93ff;
+    --brand-dark: #5a80f0;
+    --brand-soft: #1a2546;
+    --brand-text: #a9c0ff;
+    --on-brand: #0b1430;
+    --green: #7bd8a0;
+    --green-dark: #62c488;
+    --green-bg: #11301f;
+    --amber: #ffc170;
+    --amber-bg: #36260f;
+    --amber-border: #5a4220;
+    --red: #ff9c93;
+    --red-dark: #f08177;
+    --red-bg: #3a1717;
     --red-border: #5a2c2d;
-    --fuel: #a480f0;
-    --fuel-dark: #8d63e6;
-    --plan: #33b3bd;
-    --plan-dark: #2a97a0;
-    --shelf: #d97ab5;
-    --shelf-dark: #c667a2;
   }
 }
 
@@ -76,7 +83,10 @@ body {
 }
 
 h1 {
-  font-size: 1.4rem;
+  font-size: 1.85rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
   margin: 4px 0 20px;
 }
 
@@ -153,7 +163,7 @@ button, .btn {
   padding: 10px 14px;
   font-weight: 600;
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
   display: inline-block;
   text-decoration: none;
   box-sizing: border-box;
@@ -179,7 +189,7 @@ button.ghost, a.btn.ghost {
   font-size: 0.8rem;
 }
 
-button.danger-solid { background: var(--red); color: white; }
+button.danger-solid { background: var(--red); color: var(--bg); }
 button.danger-solid:active { background: var(--red-dark); }
 
 button.approve { background: var(--green); }
@@ -797,8 +807,8 @@ textarea { resize: vertical; }
   bottom: 20px;
   left: 50%;
   transform: translateX(-50%);
-  background: #1c2530;
-  color: white;
+  background: var(--text);
+  color: var(--bg);
   padding: 10px 18px;
   border-radius: 20px;
   font-size: 0.9rem;
@@ -1204,7 +1214,7 @@ input[type="file"] {
 
 .check-chip input:checked + span {
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
 }
 
 .check-chip input:focus-visible + span {
@@ -1333,7 +1343,7 @@ input[type="file"] {
   background: var(--red-bg);
 }
 .status-group.overdue .status-name { color: var(--red); }
-.status-group.overdue .status-count { background: var(--red); color: white; }
+.status-group.overdue .status-count { background: var(--red); color: var(--bg); }
 
 .status-group.soon {
   box-shadow: inset 4px 0 0 var(--amber);
@@ -1341,7 +1351,7 @@ input[type="file"] {
   background: var(--amber-bg);
 }
 .status-group.soon .status-name { color: var(--amber); }
-.status-group.soon .status-count { background: var(--amber); color: white; }
+.status-group.soon .status-count { background: var(--amber); color: var(--bg); }
 
 /* The jobs behind a count sit indented under it, so the count stays the thing
    you scan and they read as its contents. */
@@ -1376,7 +1386,7 @@ input[type="file"] {
    instead of a checkbox. */
 .vendor-chip.active {
   background: var(--brand);
-  color: white;
+  color: var(--on-brand);
 }
 
 .shopping-row {
@@ -1454,3 +1464,153 @@ input[type="file"] {
 
 /* The garage's own + Service / + Fill-up, above the vehicles. */
 .garage-actions { margin-bottom: 14px; }
+
+/* ---------------------------------------------------------------------------
+   Tab bar: along the bottom of a phone, down the left of a wide screen.
+   --------------------------------------------------------------------------- */
+body.has-tabs #app { padding-bottom: calc(var(--tabs-height) + 40px + env(safe-area-inset-bottom)); }
+
+.tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--card);
+  border-top: 1px solid var(--border);
+  padding: 6px 12px calc(6px + env(safe-area-inset-bottom));
+}
+
+.tabs-brand { display: none; }
+
+.tabs a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 48px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabs a[aria-current="page"] { color: var(--brand); font-weight: 600; }
+
+@media (min-width: 900px) {
+  body.has-tabs { padding-left: 240px; }
+  body.has-tabs #app { padding-bottom: 60px; }
+
+  .tabs {
+    top: 0;
+    right: auto;
+    width: 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 24px 14px;
+    border-top: 0;
+    border-right: 1px solid var(--border);
+  }
+
+  .tabs-brand {
+    display: block;
+    font-size: 1.15rem;
+    font-weight: 700;
+    padding: 0 10px 18px;
+  }
+
+  .tabs a {
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 12px;
+    min-height: 44px;
+    padding: 0 10px;
+    border-radius: 10px;
+    font-size: 1rem;
+    color: var(--text);
+  }
+
+  .tabs a svg { width: 20px; height: 20px; }
+  .tabs a[aria-current="page"] { background: var(--brand-soft); color: var(--brand-text); }
+}
+
+/* The toast sits above the tab bar rather than under it. */
+body.has-tabs .toast { bottom: calc(var(--tabs-height) + 16px + env(safe-area-inset-bottom)); }
+@media (min-width: 900px) { body.has-tabs .toast { bottom: 24px; } }
+
+/* ---------------------------------------------------------------------------
+   Garage cards: the vehicle, with a fill-up for it at the right-hand end.
+   --------------------------------------------------------------------------- */
+.vehicle-card {
+  display: flex;
+  align-items: stretch;
+  padding: 0;
+  overflow: hidden;
+}
+
+.vehicle-card .vehicle-row { flex: 1; min-width: 0; padding: 16px; }
+.vehicle-card .vehicle-row:active { background: var(--soft); }
+
+.vehicle-fuel {
+  flex: none;
+  width: 84px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border-radius: 0;
+  border-left: 1px solid var(--line2);
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  font-size: 0.8rem;
+  padding: 8px 4px;
+}
+
+.vehicle-fuel:active { background: var(--brand-soft); filter: brightness(0.95); }
+.vehicle-fuel .fuel-icon { font-size: 1.3rem; line-height: 1; }
+.vehicle-fuel .fuel-last { font-weight: 500; opacity: 0.85; }
+
+/* Pick one vehicle, or all of them. */
+.chip-row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.chip-row[hidden] { display: none; }
+
+button.chip {
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 18px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
+
+.due-overdue { color: var(--red); font-weight: 600; }
+.due-soon { color: var(--amber); font-weight: 600; }
+
+#due-list { margin-top: 26px; }
+#due-list[hidden] { display: none; }
+#due-list h2 { font-size: 1.05rem; margin: 0 0 10px; }
+.service-foot { margin-top: 26px; }
+.service-foot a { color: var(--brand); }
+#open-services.bare { margin-top: 0; padding-top: 0; border-top: 0; }
+.history-row { align-items: center; }
+.history-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  margin-right: 10px;
+}

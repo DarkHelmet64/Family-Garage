@@ -99,8 +99,9 @@ export function report(errors = []) {
 // what kind -- "Plan or schedule a service", "Log a service already done" or
 // "Log planned jobs as one visit". Leaves the sheet open on the garage page.
 export async function startService(page, base, vehicleName, kind) {
-  await page.goto(base, { waitUntil: "networkidle" });
-  await page.waitForSelector("#open-services:not([hidden]), #coming-up:not([hidden])");
+  // + New service lives on the Service tab.
+  await page.goto(`${base}?service`, { waitUntil: "networkidle" });
+  await page.waitForSelector("#open-services-body:not(:has(.loading))");
   await page.click('[data-act="garage-service"]');
   await page.waitForSelector(".picker-list");
   await page.click(`.picker-option:has-text("${vehicleName}")`);
