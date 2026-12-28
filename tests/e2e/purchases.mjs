@@ -16,6 +16,7 @@ await page.goto(`${base}?parts`, { waitUntil: "networkidle" });
 await page.waitForSelector("[data-act=add-part]");
 
 const qtyBefore = await page.evaluate(() => window.__db.parts.find((p) => p.id === "p1").quantity);
+check("every part says Bought, low or not", (await page.locator('.part-row [data-act="log-purchase"]').allTextContents()).every((text) => text === "Bought"));
 await page.click('[data-act="log-purchase"][data-id="p1"]');
 await page.waitForSelector(".modal");
 await page.fill("#field-quantity", "4");
