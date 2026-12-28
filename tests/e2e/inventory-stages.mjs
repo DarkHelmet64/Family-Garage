@@ -38,10 +38,15 @@ await page.goto(`${base}?vehicle=v2`, { waitUntil: "networkidle" });
 await page.waitForSelector(".hero-figure");
 check("the service list says it's planned", /Planned/.test(await page.locator(row("Oil change")).textContent()));
 
-// 2. Scheduling it needs a date, and every part on the shelf.
+// 2. Scheduling it needs a date, and every part on the shelf -- here from its
+// own edit sheet's Stage, which is still there for changing a job's details.
 await page.click(`${row("Oil change")} [data-act="schedule-service"]`);
 await page.waitForSelector(".modal");
-check("Schedule opens it at the scheduled stage", (await page.inputValue("#field-stage")) === "scheduled");
+check("Schedule opens Schedule a day", (await page.locator(".modal h2").innerText()) === "Schedule a day");
+await page.click('.modal button:text-is("Cancel")');
+await page.click(row("Oil change"));
+await page.waitForSelector(".modal");
+await page.selectOption("#field-stage", "scheduled");
 await page.click('.modal button:text-is("Save changes")');
 check("scheduling without a date is refused", /needs a date/.test(await formError()));
 await page.fill("#field-dueOn", "2030-03-01");
@@ -75,9 +80,9 @@ check("moving it back to planned puts its parts back", (await oil()) === shelf);
 
 // 4. Scheduled, then done: the parts were already out, so nothing moves.
 await page.click(`${row("Oil change")} [data-act="schedule-service"]`);
-await page.waitForSelector(".modal");
-await page.fill("#field-dueOn", "2030-03-01");
-await page.click('.modal button:text-is("Save changes")');
+await page.waitForSelector(".modal .check-line");
+await page.fill("#field-scheduleOn", "2030-03-01");
+await page.click(".modal #form-submit");
 await page.waitForTimeout(400);
 check("scheduled again: out again", (await oil()) === shelf - 3);
 await page.click(`${row("Oil change")} [data-act="complete-service"]`);

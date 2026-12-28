@@ -57,9 +57,9 @@ check("…and it shows under Planned straight away", /Planned/.test(await page.l
 // Schedule it from the Service tab.
 const shelf = await oil();
 await page.click(`${openRow("Cabin air filter")} [data-act="schedule-open"]`);
-await page.waitForSelector(".modal");
-await page.fill("#field-dueOn", "2030-06-01");
-await page.click('.modal button:text-is("Save changes")');
+await page.waitForSelector(".modal .check-line");
+await page.fill("#field-scheduleOn", "2030-06-01");
+await page.click(".modal #form-submit");
 await page.waitForTimeout(600);
 check("Schedule from the garage takes its parts out", (await oil()) === shelf - 1 && (await services("v2")).find((s) => s.title === "Cabin air filter")?.committed === true);
 check("…and it moves under Scheduled", /Scheduled[\s\S]*Cabin air filter/.test(await page.locator("#open-services-body").textContent()));
