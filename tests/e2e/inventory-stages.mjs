@@ -86,6 +86,7 @@ await page.click(".modal #form-submit");
 await page.waitForTimeout(400);
 check("scheduled again: out again", (await oil()) === shelf - 3);
 await page.click(`${row("Oil change")} [data-act="complete-service"]`);
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Mark done")');
 await page.waitForTimeout(500);

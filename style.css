@@ -767,6 +767,9 @@ textarea { resize: vertical; }
 }
 
 .picker-option { width: 100%; text-align: left; }
+.picker-option[hidden] { display: none; }
+.picker-list .section-title { margin: 8px 0 0; }
+.picker-detail { display: block; margin-top: 3px; font-size: 0.85rem; font-weight: 400; color: var(--muted); }
 
 /* QR ---------------------------------------------------------------------- */
 

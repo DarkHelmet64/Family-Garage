@@ -106,7 +106,9 @@ export function openConfirmModal({ title, message, confirmLabel = "Confirm", dan
   });
 }
 
-export function openPickerModal({ title, options, cancelLabel = "Cancel" }) {
+// An option can carry a second line (`detail`) and a heading above it
+// (`heading`). Ones marked `later` wait behind a button reading `moreLabel`.
+export function openPickerModal({ title, options, cancelLabel = "Cancel", moreLabel = "Show more" }) {
   return new Promise((resolve) => {
     const overlay = buildModal(
       `
@@ -115,9 +117,10 @@ export function openPickerModal({ title, options, cancelLabel = "Cancel" }) {
           ${options
             .map(
               (opt) =>
-                `<button class="secondary picker-option" data-value="${escapeHtml(opt.value)}">${escapeHtml(opt.label)}</button>`
+                `${opt.heading ? `<div class="section-title">${escapeHtml(opt.heading)}</div>` : ""}<button class="secondary picker-option" data-value="${escapeHtml(opt.value)}" ${opt.later ? "hidden" : ""}>${escapeHtml(opt.label)}${opt.detail ? `<span class="picker-detail">${escapeHtml(opt.detail)}</span>` : ""}</button>`
             )
             .join("")}
+          ${options.some((opt) => opt.later) ? `<button class="ghost" id="picker-more">${escapeHtml(moreLabel)}</button>` : ""}
         </div>
         <div class="modal-actions">
           <button class="secondary" id="picker-cancel">${escapeHtml(cancelLabel)}</button>
@@ -130,6 +133,10 @@ export function openPickerModal({ title, options, cancelLabel = "Cancel" }) {
       resolve(value);
     };
     overlay.querySelector("#picker-cancel").addEventListener("click", () => finish(null));
+    overlay.querySelector("#picker-more")?.addEventListener("click", (event) => {
+      event.target.remove();
+      overlay.querySelectorAll(".picker-option[hidden]").forEach((button) => (button.hidden = false));
+    });
     overlay.querySelectorAll(".picker-option").forEach((button) => {
       button.addEventListener("click", () => finish(button.dataset.value));
     });

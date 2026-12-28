@@ -87,6 +87,7 @@ check("…and stops offering it", (await item("unscheduled", "Blue Odyssey").cou
 await page.evaluate(() => { window.__db.vehicles.find((v) => v.id === "v2").snoozed = {}; sessionStorage.setItem("family-garage-test-standard", JSON.stringify(window.__db)); });
 await garage();
 await item("due", "Red Tacoma").locator('[data-act="already-done"]').click();
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 check("Already done opens a finished record with the job filled in", (await page.inputValue("[data-item-title]")) === "Oil change");
 await page.click('.modal button:text-is("Cancel")');

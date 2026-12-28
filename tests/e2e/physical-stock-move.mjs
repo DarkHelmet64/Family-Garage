@@ -72,6 +72,7 @@ await offline.page.goto(`${offline.base}?vehicle=v1`, { waitUntil: "networkidle"
 await offline.page.waitForSelector(".hero-figure");
 await offline.page.waitForTimeout(400);
 await offline.page.click('.service-row:has(.row-title-text:text-is("Brake pads")) [data-act="complete-service"]');
+await offline.page.click('.modal .picker-option:has-text("A new record")');
 await offline.page.waitForSelector(".modal");
 await offline.page.click('.modal button:text-is("Mark done")');
 await offline.page.waitForTimeout(500);
