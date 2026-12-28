@@ -4,7 +4,7 @@
 // It now makes plain updates, so with transactions that never answer:
 //  - the garage, parts and vehicle pages all draw,
 //  - every part is moved anyway, give-back included,
-//  - and saves and the back link still work.
+//  - and saves and the Garage tab still work.
 import path from "node:path";
 import { readFileSync, writeFileSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,9 +49,9 @@ const stamps = await page.evaluate(() => Object.fromEntries(window.__db.parts.ma
 check("every part is moved without waiting on a transaction", stamps.p1 === 2 && stamps.p2 === 2 && stamps.p3 === 2);
 check("…the old booked job's oil back on the shelf, once", (await page.evaluate(() => window.__db.parts.find((p) => p.id === "p1").quantity)) === 10);
 
-await page.click("a.back-link");
+await page.click('#tabs a[data-tab="garage"]');
 await page.waitForSelector(".vehicle-row", { timeout: 4000 }).catch(() => {});
-check("the back link still takes you to the garage", !new URL(page.url()).search && (await page.locator(".vehicle-row").count()) > 0);
+check("the Garage tab still takes you to the garage", !new URL(page.url()).search && (await page.locator(".vehicle-row").count()) > 0);
 
 // Changing an existing service waits on the move first (so the move can't
 // hand back parts the change also moves); it goes through. Plan a job, then
@@ -86,6 +86,6 @@ const offered = await page
   .waitForSelector("#parts-list [data-reload]", { timeout: 20000 })
   .then(() => true, () => false);
 check("a parts list that never loads offers a reload", offered);
-check("…and the back link is still there", (await page.locator("a.back-link").count()) === 1);
+check("…and the Garage tab is still there", await page.isVisible("#tabs a[data-tab=garage]"));
 report(app.errors);
 await app.close();

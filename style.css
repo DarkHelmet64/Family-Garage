@@ -1641,3 +1641,10 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
   font-weight: 700;
 }
 .section-title.row-title { display: flex; align-items: center; justify-content: space-between; }
+
+/* Inventory: vehicle chips, the Running low chip, and the shopping list. */
+#parts-vehicles { margin: 0 0 8px; }
+.low-chip[aria-pressed="false"] { color: var(--amber); border-color: var(--amber-border); }
+.store-cost { font-size: 0.8rem; text-transform: none; letter-spacing: 0; color: var(--muted); }
+.shopping-summary { font-size: 0.9rem; margin: 0 0 4px; }
+.buy-calc { color: var(--brand-text); font-weight: 600; }
