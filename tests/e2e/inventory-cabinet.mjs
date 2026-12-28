@@ -73,7 +73,8 @@ check("using less on a finished job puts the difference back", (await oilQty()) 
 await page.click(`[data-act="edit-service"][data-id="${done.id}"]`);
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Delete this service record")');
-await page.waitForSelector('.modal:has-text("Delete service?")');
+await page.waitForSelector('.modal:has-text("Delete this record?")');
+check("deleting a finished job says it leaves the history", /removes it from the history\. Its parts go back on the shelf\./.test(await page.locator('.modal:has-text("Delete this record?")').innerText()));
 await page.click('.modal button:text-is("Delete")');
 await page.waitForTimeout(400);
 check("deleting a finished job puts its parts back", (await oilQty()) === baseline);
@@ -82,7 +83,9 @@ check("deleting a finished job puts its parts back", (await oilQty()) === baseli
 await page.click(row("Brake pads"));
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Delete this service")');
-await page.waitForSelector('.modal:has-text("Delete service?")');
+await page.waitForSelector('.modal:has-text("Delete this plan?")');
+const planText = await page.locator('.modal:has-text("Delete this plan?")').innerText();
+check("deleting a plan says what stays, and nothing about parts", /Past records and any repeating reminder stay\./.test(planText) && !/go back/.test(planText));
 await page.click('.modal button:text-is("Delete")');
 await page.waitForTimeout(400);
 check("deleting a booked job doesn't move the shelf", (await oilQty()) === baseline);

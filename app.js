@@ -5400,14 +5400,30 @@ function saidDone(record, items) {
 }
 
 async function deleteService(state, id) {
+  const removed = state.services.find((service) => service.id === id);
+  if (!removed) return;
+  // Says what goes and what stays, which depends on how far along it is.
+  const done = removed.status === "done";
+  // A plan hasn't taken any parts, and a tool never leaves the shelf.
+  const hasParts =
+    (done || isCommitted(removed)) &&
+    takenFor(removed).some((used) => {
+      const part = (state.parts || []).find((candidate) => candidate.id === used.partId);
+      return part && partKind(part) !== "tool";
+    });
   const ok = await openConfirmModal({
-    title: "Delete service?",
-    message: "This removes it from the schedule and the history.",
+    title: done ? "Delete this record?" : isCommitted(removed) ? "Delete this booking?" : "Delete this plan?",
+    message: [
+      done ? "This removes it from the history." : null,
+      hasParts ? "Its parts go back on the shelf." : null,
+      done ? null : "Past records and any repeating reminder stay.",
+    ]
+      .filter(Boolean)
+      .join(" "),
     confirmLabel: "Delete",
     danger: true,
   });
   if (!ok) return;
-  const removed = state.services.find((service) => service.id === id);
   // Whatever it took off the shelf goes back on -- a done record's actual
   // usage, or a still-open one's reservation, whichever this one has.
   await ensurePhysicalStock();
