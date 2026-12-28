@@ -14,5 +14,8 @@
   },
   "devDependencies": {
     "playwright": "^1.56.1"
+  },
+  "dependencies": {
+    "web-push": "3.6.7"
   }
 }

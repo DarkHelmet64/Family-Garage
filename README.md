@@ -536,6 +536,39 @@ At roughly 200 KB each, Firestore's free 1 GiB holds a few thousand receipts.
 The photos are only fetched when you open a record, so a long service history
 stays quick to scroll.
 
+## Notifications
+
+**More > Notifications** turns them on for the phone, tablet or computer in your
+hand, and picks which vehicles it hears about. On an iPhone or iPad this only
+works from the Home Screen app (Share > Add to Home Screen), on iOS 16.4 or
+newer.
+
+A device hears at most once a day, from about 7 AM its own time, and only when
+something is new since last time:
+
+- a job becoming due soon, and again when it's overdue
+- a scheduled job the day before, that morning, and once more if its day passes
+  without being marked done
+- a part reaching its low level
+- a drop in gas mileage, or an unusually long gap since the last fill-up
+
+The first one lists everything already waiting. **Not now** in Needs attention
+quiets notifications too.
+
+They're sent by a free scheduled job on GitHub, `.github/workflows/notify.yml`.
+Setting it up takes two steps, once:
+
+1. Publish the current `firestore.rules` (see below), so devices can be saved.
+2. In the GitHub repository, **Settings > Secrets and variables > Actions > New
+   repository secret**, named `VAPID_PRIVATE_KEY`. Its value is the private half
+   of the key in `push-config.js`. To make a new pair, run
+   `npx web-push generate-vapid-keys` and replace both halves.
+
+To test it, **Actions > Notifications > Run workflow** sends every device a test.
+GitHub turns scheduled jobs off after 60 days without a change to the
+repository, and emails you when it does; **Enable workflow** on that same page
+turns it back on.
+
 ## If something won't save
 
 Almost every "nothing happens when I tap it" in an app like this is the database

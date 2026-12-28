@@ -20,6 +20,7 @@ import {
   where,
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
+import { VAPID_PUBLIC_KEY } from "./push-config.js";
 
 import {
   isoToDate,
@@ -415,11 +416,163 @@ function refreshStaleSummaries(vehicles) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Notifications on this device
+//
+// The browser gives this device an address; it's kept in `devices` with the
+// vehicles it wants to hear about, and notify/send.mjs sends to it each
+// morning. Which record is this device's own is remembered here.
+// ---------------------------------------------------------------------------
+
+const DEVICE_KEY = "family-garage-device";
+
+function thisDevice() {
+  try {
+    return JSON.parse(localStorage.getItem(DEVICE_KEY)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberDevice(device) {
+  if (device) localStorage.setItem(DEVICE_KEY, JSON.stringify(device));
+  else localStorage.removeItem(DEVICE_KEY);
+}
+
+// Why this device can't have them, in words that say what to do; null if it can.
+function notificationBlocker() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    // An iPad's Safari calls itself a Mac.
+    const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    return apple
+      ? "On an iPhone or iPad, notifications only work from the Home Screen app. Tap Share, then Add to Home Screen, open Family Garage from its new icon, and come back to More → Notifications. It needs iOS 16.4 or newer."
+      : "This browser can't receive notifications. Try Chrome, Edge or Firefox.";
+  }
+  if (Notification.permission === "denied") {
+    return "Notifications are blocked for Family Garage. Allow them in this device's settings, under Notifications, then try again.";
+  }
+  return null;
+}
+
+async function pushSubscription() {
+  const registration = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.register("sw.js"));
+  await navigator.serviceWorker.ready;
+  const current = await registration.pushManager.getSubscription();
+  const padded = VAPID_PUBLIC_KEY.replace(/-/g, "+").replace(/_/g, "/");
+  return (
+    current ||
+    registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: Uint8Array.from(atob(padded), (char) => char.charCodeAt(0)),
+    })
+  );
+}
+
+const subscriptionFields = (subscription) => {
+  const { endpoint, keys } = subscription.toJSON();
+  return { endpoint, keys, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York" };
+};
+
+async function openNotificationSettings() {
+  const blocker = notificationBlocker();
+  if (blocker) return openAlertModal(blocker);
+
+  const [vehicles, saved] = await Promise.all([
+    getDocs(collection(db, "vehicles")).then((snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort(byVehicleName)),
+    thisDevice() ? getDoc(doc(db, "devices", thisDevice().id)) : null,
+  ]);
+  // Gone from the list means they stopped arriving, so it's off.
+  const device = saved?.exists() && Notification.permission === "granted" ? { id: saved.id || thisDevice().id, ...saved.data() } : null;
+  const late = device?.lastCheckedOn && device.lastCheckedOn < addDaysISO(todayISO(), -2);
+  const values = await openFormModal({
+    title: "Notifications",
+    hint: [
+      "Around 7 AM, only when there's something new: jobs due or overdue, scheduled jobs, parts running low, and gas mileage or fill-ups that look off.",
+      device ? "They're on for this device." : null,
+      late ? `The last morning check was ${formatISO(device.lastCheckedOn)}, so something has stopped it. Look at the Notifications job under Actions on GitHub.` : null,
+    ]
+      .filter(Boolean)
+      .join(" "),
+    fields: [
+      {
+        name: "vehicleIds",
+        label: "Tell this device about",
+        type: "checks",
+        value: device?.vehicleIds || vehicles.map((vehicle) => vehicle.id),
+        options: vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.name })),
+      },
+    ],
+    submitLabel: device ? "Save" : "Turn on",
+    destructive: device ? { label: "Turn off on this device" } : null,
+    validate: (v) => (v.vehicleIds.length ? null : "Pick at least one vehicle."),
+  });
+  if (!values) return;
+
+  if (values.__destructive) {
+    await deleteDoc(doc(db, "devices", device.id));
+    rememberDevice(null);
+    await pushSubscription().then((subscription) => subscription.unsubscribe()).catch(() => {});
+    showToast("Notifications are off on this device");
+    return;
+  }
+
+  // Straight from the tap, before anything is waited for: Safari won't ask
+  // otherwise.
+  if ((await Notification.requestPermission()) !== "granted") {
+    await openAlertModal("Notifications weren't allowed, so nothing was turned on.");
+    return;
+  }
+  // All of them ticked means all of them, so one added later is included.
+  const vehicleIds = values.vehicleIds.length === vehicles.length ? null : values.vehicleIds;
+  let subscription;
+  try {
+    subscription = await pushSubscription();
+  } catch (err) {
+    console.warn("Couldn't get a push address", err);
+    await openAlertModal("This device couldn't sign up for notifications. Check its connection and try again.");
+    return;
+  }
+  const fields = { ...subscriptionFields(subscription), vehicleIds };
+  try {
+    if (device) await updateDoc(doc(db, "devices", device.id), fields);
+    else {
+      const ref = await addDoc(collection(db, "devices"), { ...fields, seen: {}, lastCheckedOn: null, createdAt: serverTimestamp() });
+      rememberDevice({ id: ref.id, endpoint: fields.endpoint });
+    }
+  } catch (err) {
+    if (err?.code !== "permission-denied") throw err;
+    await openAlertModal("Notifications need the newest database rules. Publish firestore.rules from the repo in your Firebase console, then turn them on again.");
+    return;
+  }
+  if (device) return showToast("Saved");
+  rememberDevice({ id: thisDevice().id, endpoint: fields.endpoint });
+  const registration = await navigator.serviceWorker.ready;
+  await registration
+    .showNotification("Notifications are on", { body: "You'll hear from Family Garage in the morning when there's something new.", icon: "icons/icon-192.png", tag: "garage" })
+    .catch(() => {});
+  showToast("Notifications are on");
+}
+
+// A browser can hand a device a new address at any time; the old one just
+// stops working. Checked on opening the app, and only written if it changed.
+async function keepPushAddressCurrent() {
+  const device = thisDevice();
+  if (!device || notificationBlocker() || Notification.permission !== "granted") return;
+  const fields = subscriptionFields(await pushSubscription());
+  if (fields.endpoint === device.endpoint) return;
+  await updateDoc(doc(db, "devices", device.id), fields);
+  rememberDevice({ id: device.id, endpoint: fields.endpoint });
+}
+window.addEventListener("load", () => {
+  keepPushAddressCurrent().catch((err) => console.warn("Couldn't refresh the push address", err));
+});
+
 function openGarageMenu() {
   openPickerModal({
     title: "More",
     options: [
       { value: "new", label: "+ Add a vehicle" },
+      { value: "notifications", label: "🔔 Notifications" },
       { value: "names", label: "🏷️ Service names" },
       { value: "export", label: "⬇️ Export data" },
       { value: "repair-jobs", label: "🔧 Fill in which job parts went on" },
@@ -427,6 +580,7 @@ function openGarageMenu() {
     ],
   }).then((choice) => {
     if (choice === "new") location.search = "?new";
+    else if (choice === "notifications") openNotificationSettings().catch(reportActionFailure);
     else if (choice === "names") location.search = "?names";
     else if (choice === "export") exportAllData().catch(reportActionFailure);
     else if (choice === "repair-jobs") repairPartJobs().catch(reportActionFailure);
