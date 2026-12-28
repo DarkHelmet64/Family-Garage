@@ -66,7 +66,9 @@ import {
   partKind,
   upcomingWork,
   shelfShortages,
-  shortageVendors,
+  attentionItems,
+  historySummary,
+  jobsToSchedule,
   consumedBy,
   neededBy,
   plannedFor,
@@ -267,7 +269,7 @@ function renderGarageView() {
     </div>
     <div id="vehicle-list"><p class="loading">Loading…</p></div>
     <section id="coming-up" hidden>
-      <h2>Coming up</h2>
+      <h2>Needs attention</h2>
       <div id="coming-up-body"><p class="loading small">Reading the whole garage…</p></div>
     </section>
   `;
@@ -284,6 +286,7 @@ function renderGarageView() {
       return;
     }
     listEl.innerHTML = vehicles.map(vehicleCardHtml).join("");
+    drawDueBadges();
     refreshStaleSummaries(vehicles);
     listEl.querySelectorAll(".vehicle-row").forEach((row) => {
       row.addEventListener("click", () => {
@@ -329,14 +332,6 @@ function watchVehicles(onVehicles, listEl) {
 // a fill-up for that vehicle, one tap from opening the app at the pump.
 function vehicleCardHtml(vehicle) {
   const subtitle = vehicleSubtitle(vehicle);
-  const next = vehicle.nextService || null;
-  const status = next
-    ? serviceStatus({ ...next, status: "scheduled" }, { odometerMiles: vehicle.odometerMiles ?? null })
-    : null;
-
-  const serviceLine = next
-    ? `<span class="vehicle-service ${status.key}">${escapeHtml(next.title)} · ${escapeHtml(dueSummary(next, vehicle.odometerMiles ?? null))}</span>`
-    : "";
   const lastFill = vehicle.lastFilledOn ? formatISO(vehicle.lastFilledOn, { withYear: "auto" }) : null;
 
   return `
@@ -345,7 +340,7 @@ function vehicleCardHtml(vehicle) {
         <div class="vehicle-main">
           <span class="vehicle-name">${escapeHtml(vehicle.name)}</span>
           ${subtitle ? `<span class="vehicle-sub">${escapeHtml(subtitle)}</span>` : ""}
-          ${serviceLine}
+          <span class="due-badge" data-due-for="${vehicle.id}"></span>
         </div>
         <div class="vehicle-stats">
           <span class="stat-big">${formatMpg(vehicle.avgMpg ?? null)}</span>
@@ -1072,17 +1067,14 @@ async function renameServiceEverywhere(vehicles, oldName, newName) {
 // ---------------------------------------------------------------------------
 
 function mountComingUp(vehiclesPromise) {
-  // Which counts have been opened, by vehicle and status. Kept here rather than
-  // in the DOM so a redraw doesn't shut everything you'd opened.
+  // Kept here rather than in the DOM so a redraw doesn't fold what's open.
   const state = {
     vehicles: [],
     parts: [],
     serviceNames: [],
     loaded: false,
-    expanded: new Set(),
-    // null means every vendor -- set to one to narrow the shelf list to just
-    // what a single trip to that store would cover.
-    buyVendorFilter: null,
+    // Whether "When you get a chance" is unfolded.
+    showLater: false,
     // The Service page's vehicle chips: null is every vehicle.
     serviceVehicle: null,
   };
@@ -1094,24 +1086,21 @@ function mountComingUp(vehiclesPromise) {
     renderComingUp(state);
     renderOpenServices(state);
   };
-  const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due", "schedule-day"]);
+  const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due", "schedule-day", "already-done", "add-rules"]);
 
   $app.addEventListener("click", (event) => {
     const target = event.target.closest("[data-act]");
     if (!target) return;
-    if (target.dataset.act === "toggle-group") {
-      const key = target.dataset.id;
-      if (state.expanded.has(key)) state.expanded.delete(key);
-      else state.expanded.add(key);
+    if (target.dataset.act === "toggle-later") {
+      state.showLater = !state.showLater;
       renderComingUp(state);
+    } else if (target.dataset.act === "snooze") {
+      event.stopPropagation();
+      snoozeAttention(state, target.dataset.id);
     } else if (target.dataset.act === "service-vehicle") {
       const id = target.dataset.id || null;
       state.serviceVehicle = state.serviceVehicle === id ? null : id;
       renderOpenServices(state);
-    } else if (target.dataset.act === "filter-vendor") {
-      const vendor = target.dataset.id || null;
-      state.buyVendorFilter = state.buyVendorFilter === vendor ? null : vendor;
-      renderComingUp(state);
     } else if (garageActions.has(target.dataset.act)) {
       // A button inside a tappable row acts for itself, not for the row.
       event.stopPropagation();
@@ -1146,7 +1135,7 @@ function mountComingUp(vehiclesPromise) {
       // A dashboard that can't plan is still a usable dashboard, so this says
       // so in place instead of taking over the screen with an error.
       document.getElementById("coming-up-body").innerHTML =
-        `<p class="empty small">Couldn't work out what's coming up.<br /><span class="hint">${escapeHtml(err.message)}</span></p>`;
+        `<p class="empty small">Couldn't work out what needs attention.<br /><span class="hint">${escapeHtml(err.message)}</span></p>`;
     });
 }
 
@@ -1378,6 +1367,8 @@ async function loadGarage(vehiclesPromise = null, { lean = false } = {}) {
       services: serviceList,
       schedule: scheduleByVehicle.get(id) || [],
       fillups: fillupList,
+      ...historySummary(serviceList, fillupList),
+      snoozed: data.snoozed || {},
     };
   });
 
@@ -1423,6 +1414,12 @@ async function loadGarageFromSummaries(vehicleDocs) {
       odometerMiles: data.odometerMiles ?? null,
       milesPerDay: data.milesPerDay ?? null,
       lastDoneByJob: data.lastDoneByJob || {},
+      usualShops: data.usualShops || {},
+      frequentJobs: data.frequentJobs || [],
+      mpgDrop: data.mpgDrop || null,
+      usualFillGapDays: data.usualFillGapDays ?? null,
+      lastFilledOn: data.lastFilledOn || null,
+      snoozed: data.snoozed || {},
       services: bookedByVehicle.get(data.id) || [],
       schedule: scheduleByVehicle.get(data.id) || [],
       fillups: [],
@@ -1447,170 +1444,289 @@ async function getBookedServices() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Needs attention: what's worth doing next, in three groups
+//
+// stats.js decides what belongs here and how pressing it is; this words it.
+// Each row opens the thing it's about, with what you'd do next as buttons
+// under it. "Not now" puts one off for two weeks, on every device.
+// ---------------------------------------------------------------------------
+
+const SNOOZE_DAYS = 14;
+const ATTENTION_GROUPS = ["Now", "Coming up", "When you get a chance"];
+
+// The last count of what's due per vehicle, for the cards above: they redraw
+// on their own whenever a vehicle changes.
+let dueCounts = null;
+
+function drawDueBadges() {
+  if (!dueCounts) return;
+  document.querySelectorAll("[data-due-for]").forEach((el) => {
+    const { count = 0, overdue = false } = dueCounts.get(el.dataset.dueFor) || {};
+    el.className = `due-badge ${count ? (overdue ? "overdue" : "soon") : "ok"}`;
+    el.textContent = count ? `${count} due` : "✓ Nothing due";
+  });
+}
+
 function renderComingUp(state) {
   const bodyEl = document.getElementById("coming-up-body");
   if (!bodyEl || !state.loaded) return;
 
-  const today = new Date();
-  const { overdue, soon } = upcomingWork(state.vehicles, { today });
-
-  // What's free on the shelf: the physical count less what every booked job
-  // has set aside, whether that job is due today or next year -- so a job on
-  // the calendar prompts a restock before it's done. Nothing to check once
-  // there's no shelf to speak of.
   const setAside = setAsideByPart(state.vehicles.flatMap((vehicle) => vehicle.services || []));
-  const shortages = state.parts.length ? shelfShortages(state.parts, setAside) : [];
-  const vendors = shortageVendors(shortages);
-  // A filter picked before the shelf changed underneath it (restocked,
-  // vendor cleared) just quietly falls back to everything rather than
-  // showing an empty list with no visible way out.
-  if (state.buyVendorFilter && !vendors.includes(state.buyVendorFilter)) state.buyVendorFilter = null;
-  const visibleShortages = state.buyVendorFilter
-    ? shortages.filter((need) => need.vendor === state.buyVendorFilter)
-    : shortages;
+  const items = attentionItems({
+    vehicles: [...state.vehicles].sort(byVehicleName),
+    parts: state.parts,
+    serviceNames: state.serviceNames,
+    setAside,
+    today: new Date(),
+  });
+  state.attention = items;
 
-  const vendorFilterHtml = vendors.length > 1
-    ? `<div class="check-row vendor-filter">
-        <button class="secondary small vendor-chip${state.buyVendorFilter ? "" : " active"}" data-act="filter-vendor" data-id="">All</button>
-        ${vendors
-          .map(
-            (vendor) =>
-              `<button class="secondary small vendor-chip${state.buyVendorFilter === vendor ? " active" : ""}" data-act="filter-vendor" data-id="${escapeHtml(vendor)}">${escapeHtml(vendor)}</button>`
-          )
-          .join("")}
-      </div>`
-    : "";
-
-  const buyCard = state.parts.length
-    ? `
-    <div class="card shopping">
-      <div class="section-title">🛒 To buy${shortages.length ? ` <span class="badge soon">${visibleShortages.length}</span>` : ""}</div>
-      ${vendorFilterHtml}
-      ${
-        shortages.length
-          ? visibleShortages
-              .map(
-                (need) => `<div class="shopping-row${need.negative ? " negative" : ""}">
-                  <span>${escapeHtml(need.name)}</span>
-                  <span class="shopping-need${need.negative ? " negative" : ""}">${shoppingNeedText(need)}</span>
-                  ${
-                    shoppingDetail(need)
-                      ? `<span class="shopping-detail">${escapeHtml(shoppingDetail(need))}</span>`
-                      : ""
-                  }
-                </div>`
-              )
-              .join("")
-          : `<p class="hint ok-line">Everything on the shelf is at or above what you keep on hand.</p>`
-      }
-    </div>
-  `
-    : "";
-
-  if (!overdue.length && !soon.length) {
-    bodyEl.innerHTML =
-      `<p class="empty small">Nothing overdue or due soon. Anything further out is on
-      each vehicle's own page.</p>` +
-      buyCard;
-    return;
+  dueCounts = new Map();
+  for (const item of items) {
+    // Planning a job doesn't make it any less due.
+    const late = item.overdue || item.status === "overdue" || item.type === "past";
+    if (!late && item.type !== "due" && item.status !== "soon") continue;
+    const entry = dueCounts.get(item.vehicleId) || { count: 0, overdue: false };
+    dueCounts.set(item.vehicleId, { count: entry.count + 1, overdue: entry.overdue || late });
   }
+  drawDueBadges();
 
-  // By vehicle, then by status within it -- in the same order as the vehicle
-  // cards above, so the two lists on this screen read down together.
-  const byVehicle = new Map();
-  for (const row of [...overdue, ...soon]) {
-    if (!byVehicle.has(row.vehicleId)) {
-      byVehicle.set(row.vehicleId, { id: row.vehicleId, name: row.vehicleName, overdue: [], soon: [] });
+  bodyEl.innerHTML = items.length
+    ? ATTENTION_GROUPS.map((label, group) => {
+        const mine = items.filter((item) => item.group === group);
+        if (!mine.length) return "";
+        const folded = group === 2 && !state.showLater;
+        return `
+          <div class="att-group" data-group="${group}">
+            <div class="section-title row-title">${label}
+              ${group === 2 ? `<button class="ghost small" data-act="toggle-later" aria-expanded="${!folded}">${folded ? `Show ${mine.length}` : "Hide"}</button>` : ""}
+            </div>
+            ${folded ? "" : `<div class="list">${mine.map((item) => attentionRowHtml(item, state)).join("")}</div>`}
+          </div>`;
+      }).join("")
+    : `<p class="empty small">Nothing needs doing. Nice.</p>`;
+}
+
+// How an item reads: its title, the line under it, a tag, what tapping it
+// does (an action or a link), and the buttons.
+function attentionWording(item, state) {
+  const id = item.vehicleId;
+  const name = item.vehicleName;
+  const of = (record) => `${id}|${record.id}`;
+  const planned = (service) =>
+    service.dueOn || service.dueOdometerMiles != null
+      ? dueSummary(service, state.vehicles.find((vehicle) => vehicle.id === id)?.odometerMiles ?? null)
+      : null;
+  const join = (...bits) => bits.filter(Boolean).join(" · ");
+  const list = (titles, max = 3) => titles.slice(0, max).join(", ") + (titles.length > max ? ` and ${titles.length - max} more` : "");
+  switch (item.type) {
+    case "past":
+      return {
+        title: item.service.title,
+        sub: `${name} · was scheduled for ${formatISO(item.service.dueOn, { withYear: "auto" })}. Mark it done?`,
+        tag: ["overdue", "Past date"],
+        act: ["open-service", of(item.service)],
+        buttons: [["done-open", of(item.service), "Mark done…"]],
+      };
+    case "booked": {
+      const { service } = item;
+      const days = service.dueOn ? relativeDayLabel(service.dueOn) : null;
+      return {
+        title: service.title,
+        sub: join(
+          name,
+          service.dueOn ? `${formatISO(service.dueOn, { withYear: "auto" })} (${days})` : null,
+          service.partsFrom === "shop" ? "the shop supplies the parts" : neededBy(service).length ? "parts ready ✓" : null
+        ),
+        tag: ["scheduled", "Scheduled"],
+        act: ["open-service", of(service)],
+        buttons: [["done-open", of(service), "Mark done…"]],
+      };
     }
-    byVehicle.get(row.vehicleId)[row.status.key].push(row);
+    case "short":
+      return {
+        title: item.service.title,
+        sub: `${name} · can't schedule yet: needs ${item.short
+          .map(({ part, short }) => `${roundQty(short)} ${unitText(short, part.unit) === "each" ? "" : `${unitText(short, part.unit)} `}${part.name}${part.vendor ? ` (${part.vendor})` : ""}`)
+          .join(", ")}`,
+        tag: ["soon", "Needs parts"],
+        act: ["open-service", of(item.service)],
+        // The day sheet has Bought on whatever's short.
+        buttons: [["schedule-open", of(item.service), "Bought / Schedule…"]],
+      };
+    case "ready":
+      return {
+        title: item.service.title,
+        sub: join(name, "planned, ready to schedule", planned(item.service)),
+        tag: item.status === "overdue" ? ["overdue", "Overdue"] : item.status === "soon" ? ["soon", "Due soon"] : ["scheduled", "Planned"],
+        act: ["open-service", of(item.service)],
+        buttons: [["schedule-open", of(item.service), "Schedule…"]],
+      };
+    case "due": {
+      const { row } = item;
+      const estimate = row.projected && row.on ? ` · about ${relativeDayLabel(row.on)}` : "";
+      return {
+        title: row.title,
+        sub: `${name} · ${dueSummary(row, state.vehicles.find((vehicle) => vehicle.id === id)?.odometerMiles ?? null)}${estimate}`,
+        tag: item.overdue ? ["overdue", "Overdue"] : ["soon", "Due soon"],
+        act: ["plan-due", of(row)],
+        chips: [
+          ...(item.shop ? [["shop", `Usually done at ${item.shop} · they supply the parts`]] : []),
+          ...item.parts.map(({ part, need }) => {
+            const have = Number(part.quantity) || 0;
+            const ok = have > 0 && have >= need - 1e-9;
+            const label = partLabel(part, state.parts);
+            return [ok ? "ok" : "no", `${ok ? "✓" : "✗"} ${label} · ${have > 0 ? `${formatQuantity(part)}${ok ? "" : `, needs ${roundQty(need)}`}` : "none on the shelf"}`];
+          }),
+          ...(item.noFilter ? [["no", "✗ Oil filter · none set for this vehicle"]] : []),
+        ],
+        buttons: [["plan-due", of(row), "Plan"], ["already-done", of(row), "Already done"]],
+      };
+    }
+    case "mpg":
+      return {
+        title: `${name}: gas mileage is down ${item.percent}%`,
+        sub: `Last 3 tanks ${formatMpg(item.now)} MPG, usually ${formatMpg(item.usual)}. Check the tire pressure.`,
+        tag: ["soon", "MPG"],
+        href: `?vehicle=${id}`,
+      };
+    case "gas":
+      return {
+        title: `No fill-up logged for ${name}`,
+        sub: `${item.since} days since the last one. You usually log one every ${item.usual}.`,
+        tag: ["scheduled", "Gas"],
+        act: ["garage-fillup", id],
+        buttons: [["garage-fillup", id, "Log fill-up"]],
+      };
+    case "shop":
+      return {
+        title: item.store ? `Shopping · ${item.store}` : "Shopping · no store set",
+        sub: list(
+          item.needs.map((need) => {
+            const part = state.parts.find((candidate) => candidate.id === need.partId);
+            return `${packsFor(part, need.short || 1).text} ${partLabel(part, state.parts)}`;
+          }),
+          4
+        ),
+        tag: ["soon", "Low"],
+        href: `?parts&low${item.store ? `&store=${encodeURIComponent(item.store)}` : ""}`,
+      };
+    case "unscheduled":
+      return {
+        title: `${item.jobs.length} job${item.jobs.length === 1 ? "" : "s"} you do often ${item.jobs.length === 1 ? "isn't" : "aren't"} on ${name}'s schedule`,
+        sub: `${list(item.jobs.map((job) => `${job.title} (${job.count}×)`))}. No reminders come up for ${item.jobs.length === 1 ? "it" : "them"}.`,
+        tag: ["scheduled", "Info"],
+        act: ["add-rules", id],
+        buttons: [["add-rules", id, "Add to schedule…"]],
+      };
+    case "missing":
+      return {
+        title: `${name} has no ${item.kind} set`,
+        sub: `Tick ${name} under Fits on the ${item.kind} it takes.`,
+        tag: ["scheduled", "Info"],
+        href: `?parts&q=${encodeURIComponent(item.kind)}`,
+      };
+    default:
+      return {
+        title: `${item.titles.length} schedule item${item.titles.length === 1 ? "" : "s"} never logged for ${name}`,
+        sub: `${list(item.titles)}. When ${item.titles.length === 1 ? "was it" : "were they"} last done?`,
+        tag: ["scheduled", "Info"],
+        href: `?vehicle=${id}&schedule`,
+      };
   }
-
-  // Wrapped one div per vehicle -- not needed for phone width, where they just
-  // stack as they always did, but it gives a tablet layout something to grid:
-  // each vehicle's block placed as one unit rather than its heading and status
-  // counts drifting into separate columns.
-  const sections = [...byVehicle.values()]
-    .sort(byVehicleName)
-    .map(
-      (vehicle) => `
-      <div class="plan-vehicle">
-        <div class="section-title">${escapeHtml(vehicle.name)}</div>
-        ${statusGroupHtml(vehicle, "overdue", "Overdue", state.expanded)}
-        ${statusGroupHtml(vehicle, "soon", "Due soon", state.expanded)}
-      </div>`
-    )
-    .join("");
-
-  bodyEl.innerHTML = `
-    <p class="hint">${[
-      overdue.length ? `${overdue.length} overdue` : null,
-      soon.length ? `${soon.length} due soon` : null,
-    ]
-      .filter(Boolean)
-      .join(" · ")}. Tap a count to see the jobs; open a vehicle for their dates and mileages.</p>
-
-    <div class="plan-vehicles">${sections}</div>
-
-    ${buyCard}
-  `;
 }
 
-// What to buy, and how many -- once there's a floor to count up to. With
-// none set, "low" only ever means "run out", so there's nothing to suggest
-// beyond that. Negative gets its own wording: the count itself is wrong, not
-// just thin, so it reads as a discrepancy rather than a restocking figure.
-function shoppingNeedText(need) {
-  if (need.negative) {
-    const keep = need.floor === null ? "" : `, keep ${need.floor}+`;
-    return `${need.short} ${escapeHtml(need.unit)} short of zero · have ${need.quantity}${keep} — worth a recount`;
+function attentionRowHtml(item, state) {
+  const { title, sub, tag, act, href, chips = [], buttons = [] } = attentionWording(item, state);
+  const attrs = ([action, id]) => `data-act="${action}" data-id="${escapeHtml(id)}"`;
+  const inner = `
+    <span class="row-main">
+      <span class="row-title-text">${escapeHtml(title)}</span>
+      <span class="row-meta">${escapeHtml(sub)}</span>
+    </span>
+    <span class="badge ${tag[0]}">${escapeHtml(tag[1])}</span>`;
+  const snoozeId = item.key ? `${item.vehicleId || ""}|${item.key}` : null;
+  return `
+    <div class="att-item" data-type="${item.type}">
+      ${href ? `<a class="att-row" href="${escapeHtml(href)}">${inner}</a>` : `<button class="att-row" ${attrs(act)}>${inner}</button>`}
+      ${chips.length ? `<div class="att-chips">${chips.map(([kind, text]) => `<span class="${kind}">${escapeHtml(text)}</span>`).join("")}</div>` : ""}
+      ${
+        buttons.length || snoozeId
+          ? `<div class="att-actions">
+              ${buttons.map(([action, id, label]) => `<button class="secondary small" ${attrs([action, id])}>${escapeHtml(label)}</button>`).join("")}
+              ${snoozeId ? `<button class="ghost small" ${attrs(["snooze", snoozeId])}>Not now</button>` : ""}
+            </div>`
+          : ""
+      }
+    </div>`;
+}
+
+// Puts one item off. A vehicle's is kept on the vehicle, a store's on each of
+// the parts it was listing -- so another part running low there still shows.
+// Drawn first and written after, so it doesn't wait on a weak connection.
+function snoozeAttention(state, snoozeId) {
+  const cut = snoozeId.indexOf("|");
+  const vehicleId = snoozeId.slice(0, cut);
+  const key = snoozeId.slice(cut + 1);
+  const today = todayISO();
+  const until = addDaysISO(today, SNOOZE_DAYS);
+  const vehicle = state.vehicles.find((candidate) => candidate.id === vehicleId);
+  const partIds = vehicle ? [] : (state.attention.find((item) => item.key === key)?.needs || []).map((need) => need.partId);
+  const apply = (date) => {
+    const writes = [];
+    if (vehicle) {
+      // Whatever has already run out goes at the same time.
+      vehicle.snoozed = Object.fromEntries(Object.entries({ ...vehicle.snoozed, [key]: date }).filter(([, on]) => on && on > today));
+      writes.push(updateDoc(doc(db, "vehicles", vehicle.id), { snoozed: vehicle.snoozed }));
+    }
+    for (const part of state.parts.filter((candidate) => partIds.includes(candidate.id))) {
+      part.shopSnoozedUntil = date;
+      writes.push(updateDoc(doc(db, "parts", part.id), { shopSnoozedUntil: date }));
+    }
+    renderComingUp(state);
+    Promise.all(writes).catch(reportActionFailure);
+  };
+  apply(until);
+  showToast("Put off for 2 weeks", { action: "Undo", onAction: () => apply(null) });
+}
+
+// Jobs a vehicle's history shows being done regularly, offered as schedule
+// entries with how often they've actually been done -- to tick and adjust.
+async function openAddRulesForm(vehicle) {
+  const jobs = jobsToSchedule(vehicle).slice(0, 8);
+  if (!jobs.length) return false;
+  const values = await openFormModal({
+    title: "Add to schedule",
+    hint: `${vehicle.name} · how often each has actually been done, rounded. Whichever comes first is what counts.`,
+    fields: jobs.flatMap((job, i) => [
+      { name: `on${i}`, label: `${job.title} (${job.count}×)`, type: "checkbox", value: true },
+      { name: `miles${i}`, label: "Every (mi)", type: "number", inputmode: "numeric", min: 0, half: true, value: job.everyMiles != null ? String(job.everyMiles) : "" },
+      { name: `months${i}`, label: "…or every (months)", type: "number", inputmode: "numeric", min: 0, half: true, value: job.everyMonths != null ? String(job.everyMonths) : "" },
+    ]),
+    submitLabel: "Add to schedule",
+    validate: (v) => {
+      const picked = jobs.filter((_job, i) => v[`on${i}`]);
+      if (!picked.length) return "Tick at least one job.";
+      const bare = jobs.find((_job, i) => v[`on${i}`] && !(Number(v[`miles${i}`]) > 0) && !(Number(v[`months${i}`]) > 0));
+      return bare ? `Give ${bare.title} a mileage, a number of months, or both.` : null;
+    },
+  });
+  if (!values) return false;
+  const picked = jobs
+    .map((job, i) => ({ job, on: values[`on${i}`], miles: Number(values[`miles${i}`]), months: Number(values[`months${i}`]) }))
+    .filter((entry) => entry.on);
+  for (const { job, miles, months } of picked) {
+    await addDoc(collection(db, "vehicles", vehicle.id, "schedule"), {
+      title: job.title,
+      everyMiles: miles > 0 ? Math.round(miles) : null,
+      everyMonths: months > 0 ? Math.round(months) : null,
+      partsNeeded: [],
+      createdAt: serverTimestamp(),
+    });
   }
-  if (need.floor === null) return `have ${need.quantity} — worth restocking`;
-  return `${need.short} ${escapeHtml(need.unit)} short · have ${need.quantity}, keep ${need.floor}+`;
-}
-
-// A count you can open. Closed it answers "how bad is it" in one line; opened
-// it lists the jobs behind the number.
-// Which one to buy, and where -- the things you'd otherwise have to open the
-// shelf to look up while standing in the aisle.
-function shoppingDetail(need) {
-  return [need.modelNumber ? `model ${need.modelNumber}` : null, need.size || null, need.vendor ? `from ${need.vendor}` : null]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-function statusGroupHtml(vehicle, key, label, expanded) {
-  const rows = vehicle[key];
-  if (!rows.length) return "";
-
-  const id = `${vehicle.id}:${key}`;
-  const open = expanded.has(id);
-  return `
-    <button class="status-group ${key}" data-act="toggle-group" data-id="${escapeHtml(id)}"
-            aria-expanded="${open}">
-      <span class="status-caret">${open ? "▾" : "▸"}</span>
-      <span class="status-name">${escapeHtml(label)}</span>
-      <span class="status-count">${rows.length}</span>
-    </button>
-    ${open ? `<div class="list status-jobs">${rows.map(planRowHtml).join("")}</div>` : ""}
-  `;
-}
-
-// A job the schedule says is due gets Plan: one tap makes it a planned
-// service, with its usual parts. One already planned or scheduled says which.
-function planRowHtml(row) {
-  const action =
-    row.source === "schedule"
-      ? `<button class="approve small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>`
-      : `<button class="ghost small" data-act="open-service" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Open</button>`;
-  return `
-    <div class="row plan-row">
-      <div class="row-main">
-        <span class="row-title-text">${escapeHtml(row.title)}</span>
-        ${row.source === "booked" ? `<span class="row-meta">${escapeHtml(row.committed ? "Scheduled" : "Planned")}</span>` : ""}
-      </div>
-      <div class="row-side">${action}</div>
-    </div>
-  `;
+  showToast(picked.length === 1 ? `${picked[0].job.title} is on the schedule` : `${picked.length} jobs are on the schedule`);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1715,21 +1831,41 @@ async function handleGarageAction(action, id, state) {
     return openScheduleDaySheet(await loadVehicleWorkspace(vehicleId), []);
   }
 
+  if (action === "add-rules") {
+    const vehicle = state.vehicles.find((candidate) => candidate.id === id);
+    return vehicle ? openAddRulesForm(vehicle) : false;
+  }
+
   const [vehicleId, recordId] = String(id || "").split("|");
   const ws = await loadVehicleWorkspace(vehicleId);
-  if (action === "plan-due") {
+  if (action === "plan-due" || action === "already-done") {
     const entry = (state.vehicles.find((vehicle) => vehicle.id === vehicleId)?.schedule || []).find((e) => e.id === recordId);
     const { overdue, soon } = upcomingWork(state.vehicles, { today: new Date() });
     const row = [...overdue, ...soon].find((candidate) => candidate.vehicleId === vehicleId && candidate.id === recordId);
     if (!entry) return false;
-    // Its usual parts: the vehicle's own schedule entry's, or else the job
-    // name's saved kit.
-    const partsNeeded = asList(entry.partsNeeded).length
-      ? entry.partsNeeded
-      : defaultPartsFor(ws.serviceNames, entry.title, vehicleId) || [];
-    return bookScheduleEntry(vehicleId, { ...entry, dueOn: row?.dueOn ?? null, dueOdometerMiles: row?.dueOdometerMiles ?? null }, ws.services, {
-      partsNeeded,
-    });
+    // Usually done at a shop: it goes on with that shop, which brings its own
+    // parts. Otherwise its usual parts: the vehicle's own schedule entry's, or
+    // else the job name's saved kit.
+    const shop = historySummary(ws.services, []).usualShops[normalizeJob(entry.title)] || null;
+    const partsNeeded = shop
+      ? []
+      : asList(entry.partsNeeded).length
+        ? entry.partsNeeded
+        : defaultPartsFor(ws.serviceNames, entry.title, vehicleId) || [];
+    if (action === "already-done") {
+      return openCompletedServiceForm(ws, null, ws.odometerMiles, { preset: { title: entry.title, shop, partsNeeded } });
+    }
+    const booked = await bookScheduleEntry(
+      vehicleId,
+      { ...entry, dueOn: row?.dueOn ?? null, dueOdometerMiles: row?.dueOdometerMiles ?? null },
+      ws.services,
+      { partsNeeded, shop }
+    );
+    // Nothing says what it takes: straight on to its sheet, to add the parts.
+    if (booked && !shop && !partsNeeded.length && !/^\s*(check|inspect)/i.test(entry.title)) {
+      await openScheduleServiceForm({ ...ws, services: [...ws.services, booked] }, booked, ws.odometerMiles);
+    }
+    return booked;
   }
   const service = ws.services.find((candidate) => candidate.id === recordId);
   if (!service) return false;
@@ -2031,9 +2167,13 @@ function renderDueList(state, shown) {
         <div class="row plan-row">
           <div class="row-main">
             <span class="row-title-text">${escapeHtml(row.title)}</span>
-            <span class="row-meta">${escapeHtml(row.vehicleName)} · <span class="due-${row.status.key}">${escapeHtml(
-              dueSummary(row, odometerOf.get(row.vehicleId) ?? null)
-            )}</span></span>
+            <span class="row-meta">${escapeHtml(row.vehicleName)} · ${
+              // Its date is only counted from the vehicle's model year, so it
+              // says what's known instead.
+              row.neverDone
+                ? "never logged"
+                : `<span class="due-${row.status.key}">${escapeHtml(dueSummary(row, odometerOf.get(row.vehicleId) ?? null))}</span>`
+            }</span>
           </div>
           <div class="row-side">
             <button class="approve small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>
@@ -2286,6 +2426,13 @@ function buyPriceText(part) {
   return `${formatUSD(cents)} ${per ? `per ${per}` : "each"}`;
 }
 
+// A part's name with its size, and its number when another part reads the same.
+function partLabel(part, parts = []) {
+  const short = (p) => [p.name, p.size].filter(Boolean).join(" ");
+  const clash = parts.some((other) => other.id !== part.id && short(other) === short(part));
+  return short(part) + (clash && part.partNumber ? ` #${part.partNumber}` : "");
+}
+
 // What covers a shortfall: whole packages if it comes in them. `units` is in
 // what the shelf counts.
 function packsFor(part, units) {
@@ -2335,7 +2482,8 @@ function renderPartsView() {
   // recent history under it. `search` and `category` narrow what's shown.
   // `vehicle` narrows the shelf to what fits one vehicle; `lowOnly` turns it
   // into the shopping list, grouped by the store each part comes from.
-  const state = { parts: [], vehicles: [], reserved: new Map(), log: new Map(), search: "", category: null, vehicle: null, lowOnly: false };
+  const state = { parts: [], vehicles: [], reserved: new Map(), log: new Map(), search: params.get("store") || params.get("q") || "", category: null, vehicle: null, lowOnly: params.has("low") };
+  document.getElementById("parts-search").value = state.search;
   document.getElementById("parts-search").addEventListener("input", (event) => {
     state.search = event.target.value;
     draw();
@@ -2730,7 +2878,7 @@ function shoppingListHtml(parts, state) {
               ({ need, part, buy, cost }) => `
             <div class="row shop-row" data-id="${escapeHtml(part.id)}">
               <div class="row-main">
-                <span class="row-title-text">${escapeHtml([part.name, part.size].filter(Boolean).join(" · "))}</span>
+                <span class="row-title-text">${escapeHtml(partLabel(part, state.parts))}</span>
                 <span class="row-meta">${escapeHtml(
                   [
                     `Buy ${buy.text}`,
@@ -4882,7 +5030,7 @@ async function openScheduleServiceForm(state, existing, odometerMiles, { stage =
 // are then deleted. Unlike folding there's no partial-match safety valve:
 // picking records to combine is already the deliberate step, so there's
 // nothing left to second-guess once the sheet opens.
-async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null } = {}) {
+async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null, preset = null } = {}) {
   const isEditingDone = existing && existing.status === "done";
   const [{ photos: existingPhotos, error: photoError }, shops, combiningPhotos] = await Promise.all([
     existing ? loadServicePhotos(state.id, existing.id) : { photos: [], error: null },
@@ -4921,7 +5069,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
             ? serviceItems(existing)
             : folding
               ? folding.flatMap((record) => serviceItems(record))
-              : [],
+              : preset
+                ? [{ title: preset.title, costCents: null, notes: null }]
+                : [],
         suggestions: serviceSuggestions(state),
         // The running total below the list is what actually gets saved as
         // this record's cost, so it has to count labor along with the items
@@ -4960,7 +5110,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         label: "Shop (optional)",
         type: "text",
         half: true,
-        value: combining ? sharedShop([existing, ...combining]) : existing?.shop || (folding ? sharedShop(folding) : "") || "",
+        value: combining ? sharedShop([existing, ...combining]) : existing?.shop || (folding ? sharedShop(folding) : "") || preset?.shop || "",
         placeholder: "Dave's Auto",
         suggestions: shops,
       },
@@ -4984,7 +5134,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         label: "Parts from",
         type: "select",
         value:
-          existing?.partsFrom === "shop" || (folding || []).some((record) => record.partsFrom === "shop") ? "shop" : "shelf",
+          existing?.partsFrom === "shop" || (folding || []).some((record) => record.partsFrom === "shop") || preset?.shop ? "shop" : "shelf",
         options: [
           { value: "shelf", label: "My shelf" },
           { value: "shop", label: "The shop supplied them" },
@@ -5005,6 +5155,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
           : existing?.parts ||
             (completing && existing ? existing.partsNeeded : null) ||
             (folding ? partsNeededAcross(folding) : null) ||
+            preset?.partsNeeded ||
             [],
         // The jobs being logged here have their own parts set aside; those
         // count as available to this visit, not against it.
@@ -5616,7 +5767,7 @@ async function openPlanForm(state, existing) {
 // free to book the same entry without one.
 // Hands back what it wrote, so a caller holding its own copy of the garage
 // could move the row across without reading it all again.
-async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [] } = {}) {
+async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [], shop = null } = {}) {
   if (onListTitles(services).has(normalizeJob(entry.title))) {
     await openAlertModal(`${entry.title} is already on the service list.`);
     return null;
@@ -5627,7 +5778,8 @@ async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [] 
     status: "scheduled",
     dueOn: entry.dueOn ?? null,
     dueOdometerMiles: entry.dueOdometerMiles ?? null,
-    shop: null,
+    shop,
+    partsFrom: shop ? "shop" : "shelf",
     notes: null,
     servicedOn: null,
     odometerMiles: null,
@@ -5958,7 +6110,7 @@ async function recomputeSummary(id) {
     lastDoneByJob: lastDoneByJob(services),
     avgMpg: summary.avgMpg,
     lastMpg: summary.lastMpg,
-    lastFilledOn: fillups.reduce((latest, f) => (f.filledOn && f.filledOn > latest ? f.filledOn : latest), "") || null,
+    ...historySummary(services, fillups),
     statsVersion: STATS_VERSION,
     nextService: next
       ? {

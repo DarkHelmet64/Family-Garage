@@ -30,7 +30,10 @@ export function sortFillupsAscending(fillups) {
 //       done, so the garage's look-ahead needn't read every fill-up and
 //       finished service to work them out
 //   4 - also carries the date of the last fill-up, for the garage's fuel button
-export const STATS_VERSION = 4;
+//   5 - also carries what Needs attention reads from the history: where each
+//       job is usually done, jobs done often, a drop in MPG, and how many
+//       days usually pass between fill-ups
+export const STATS_VERSION = 5;
 
 // ---------------------------------------------------------------------------
 // Outliers
@@ -849,6 +852,11 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
         { odometerMiles, today }
       );
 
+      // A mileage still further off than that, but one this vehicle will reach
+      // within the month at its usual pace, is just as soon.
+      if (row.source === "schedule" && status.key === "scheduled" && projectedOn && daysUntil(projectedOn, today) <= SOON_DAYS) {
+        Object.assign(status, { key: "soon", label: "Due soon" });
+      }
       entry.status = status;
 
       // Only what's asking for attention. Work comfortably ahead is real, but
@@ -870,6 +878,212 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
   return { overdue, soon };
 }
 
+
+// ---------------------------------------------------------------------------
+// Needs attention
+//
+// Everything worth doing next, as plain data the garage screen draws. What it
+// needs from a vehicle's whole history is worked out by historySummary() and
+// kept on the vehicle, so a garage visit doesn't read that history.
+// ---------------------------------------------------------------------------
+
+const daysBetween = (from, to) => Math.round((isoToDate(to) - isoToDate(from)) / 86400000);
+
+export function historySummary(services, fillups) {
+  const byJob = new Map();
+  for (const job of completedJobs(services || [])) {
+    const key = normalizeJob(job.title);
+    if (!byJob.has(key)) byJob.set(key, { title: job.title, visits: new Map() });
+    // One visit counts once, however many lines name the job.
+    byJob.get(key).visits.set(job.record, job);
+  }
+
+  const usualShops = {};
+  const frequentJobs = [];
+  for (const [key, { title, visits }] of byJob) {
+    const jobs = [...visits.values()].filter((job) => job.servicedOn).sort((a, b) => a.servicedOn.localeCompare(b.servicedOn));
+
+    // Somewhere other than home for most of the last three times.
+    const last = jobs.slice(-3).reverse();
+    const away = last.filter((job) => job.record.shop && !/^home$/i.test(String(job.record.shop).trim()));
+    if (away.length * 2 > last.length) usualShops[key] = String(away[0].record.shop).trim();
+
+    if (jobs.length < 3) continue;
+    const miles = [];
+    const days = [];
+    for (let i = 1; i < jobs.length; i++) {
+      const [a, b] = [jobs[i - 1], jobs[i]];
+      if (a.odometerMiles != null && b.odometerMiles > a.odometerMiles) miles.push(b.odometerMiles - a.odometerMiles);
+      const gap = daysBetween(a.servicedOn, b.servicedOn);
+      if (gap > 0) days.push(gap);
+    }
+    const everyMiles = miles.length ? median(miles) : null;
+    const everyDays = days.length ? median(days) : null;
+    if (everyMiles === null && everyDays === null) continue;
+    frequentJobs.push({
+      title,
+      count: jobs.length,
+      everyMiles: everyMiles === null ? null : Math.max(500, Math.round(everyMiles / 500) * 500),
+      everyMonths: everyDays === null ? null : Math.max(1, Math.round(everyDays / 30.4)),
+    });
+  }
+  frequentJobs.sort((a, b) => b.count - a.count || a.title.localeCompare(b.title));
+
+  const dates = (fillups || []).map((f) => f.filledOn).filter(Boolean).sort();
+  const gaps = dates.slice(1).map((on, i) => daysBetween(dates[i], on)).slice(-10);
+
+  return {
+    usualShops,
+    frequentJobs: frequentJobs.slice(0, 20),
+    mpgDrop: mpgDrop(fillups || []),
+    usualFillGapDays: dates.length >= 5 ? Math.round(median(gaps)) : null,
+    lastFilledOn: dates[dates.length - 1] || null,
+  };
+}
+
+// The last three tanks against the twenty before them, if they're down by 15%
+// or more. Readings already set aside as outliers don't count here either.
+function mpgDrop(fillups) {
+  const tanks = computeFuelStats(fillups).entries.filter((e) => e.segment && e.counted);
+  if (tanks.length < 8) return null;
+  const rate = (list) => list.reduce((sum, e) => sum + e.segment.miles, 0) / list.reduce((sum, e) => sum + e.segment.gallons, 0);
+  const now = rate(tanks.slice(-3));
+  const usual = rate(tanks.slice(-23, -3));
+  return now <= usual * 0.85 ? { now, usual, percent: Math.round((1 - now / usual) * 100) } : null;
+}
+
+const COMMON_WORDS = new Set(["replace", "check", "change", "inspect", "added", "add", "the", "and", "for", "into", "top", "new", "system"]);
+const wordsOf = (text) => String(text || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !COMMON_WORDS.has(w));
+export const isOilChange = (title) => /\boil\b/i.test(title) && !/filter|seafoam|transmission|check/i.test(title);
+const isCheckOnly = (title) => /^\s*(check|inspect)/i.test(title);
+const fitsOnly = (part, vehicleId) => (part.fitsVehicleIds || []).includes(vehicleId);
+
+// What a job takes from the shelf on a vehicle: the schedule entry's own
+// parts, else the job name's saved kit, else the parts that name this vehicle
+// and are called what the job is ("Replace engine air filter"). The last is a
+// guess -- good enough to say what's on the shelf, never to book.
+export function partsForJob(vehicle, entry, { vehicles = [vehicle], parts = [], serviceNames = [] } = {}) {
+  const listed = entry.partsNeeded?.length ? entry.partsNeeded : defaultPartsFor(serviceNames, entry.title, vehicle.id);
+  if (listed) {
+    return listed
+      .map((used) => ({ part: parts.find((p) => p.id === used.partId), need: Number(used.quantity) || 0, listed: true }))
+      .filter((row) => row.part);
+  }
+  if (isCheckOnly(entry.title)) return [];
+  const vocabulary = new Set(["motor", ...vehicles.flatMap((v) => (v.schedule || []).flatMap((e) => wordsOf(e.title)))]);
+  const jobWords = new Set(wordsOf(entry.title));
+  if (isOilChange(entry.title)) for (const word of ["oil", "motor", "filter"]) jobWords.add(word);
+  return parts
+    .filter((part) => {
+      if (partKind(part) === "tool" || !fitsOnly(part, vehicle.id)) return false;
+      const all = wordsOf(part.name);
+      const known = all.filter((w) => vocabulary.has(w));
+      return known.length > 0 && known.every((w) => jobWords.has(w)) && all.filter((w) => jobWords.has(w)).length * 2 >= all.length;
+    })
+    .map((part) => ({ part, need: 0, listed: false }));
+}
+
+// Jobs done often on a vehicle that its schedule doesn't have.
+export function jobsToSchedule(vehicle) {
+  const have = new Set((vehicle.schedule || []).map((entry) => normalizeJob(entry.title)));
+  return (vehicle.frequentJobs || []).filter((job) => !have.has(normalizeJob(job.title)));
+}
+
+// Items in three groups: 0 now, 1 coming up, 2 when you get a chance. `key`
+// is there on whatever can be put off; `vehicle.snoozed` and a part's
+// `shopSnoozedUntil` say until when.
+export function attentionItems({ vehicles, parts = [], serviceNames = [], setAside = null, today = new Date() }) {
+  const items = [];
+  const now = dateAfterDays(0, today);
+  const week = dateAfterDays(7, today);
+  const { overdue, soon } = upcomingWork(vehicles, { today });
+  const due = [...overdue, ...soon].filter((row) => row.source === "schedule" && !row.neverDone);
+
+  for (const vehicle of vehicles) {
+    const add = (item) => {
+      if (item.key && (vehicle.snoozed?.[item.key] || "") > now) return;
+      items.push({ vehicleId: vehicle.id, vehicleName: vehicle.name, ...item });
+    };
+    const shopFor = (title) => vehicle.usualShops?.[normalizeJob(title)] || null;
+    const open = (vehicle.services || []).filter((service) => service.status !== "done");
+
+    for (const service of open) {
+      if (isCommitted(service)) {
+        if (service.dueOn && service.dueOn < now) add({ type: "past", group: 0, rank: 0, service });
+        else add({ type: "booked", group: service.dueOn && service.dueOn <= week ? 0 : 2, rank: 1, service });
+        continue;
+      }
+      const need = sumByPart([plannedFor(service)]);
+      const short = [...need]
+        .map(([id, quantity]) => ({ part: parts.find((p) => p.id === id), quantity }))
+        .filter(({ part, quantity }) => part && partKind(part) !== "tool" && quantity > (Number(part.quantity) || 0) + 1e-9)
+        .map(({ part, quantity }) => ({ part, short: quantity - (Number(part.quantity) || 0) }));
+      // A plan already due, or due this week, isn't one for "when you get a
+      // chance", whether or not its parts are in.
+      const status = serviceStatus(service, { odometerMiles: vehicle.odometerMiles ?? null, today }).key;
+      const group = status === "overdue" || (service.dueOn && service.dueOn <= week) ? 0 : short.length || status === "soon" ? 1 : 2;
+      add(short.length ? { type: "short", group, rank: 2, status, service, short } : { type: "ready", group, rank: 3, status, service });
+    }
+
+    for (const row of due.filter((candidate) => candidate.vehicleId === vehicle.id)) {
+      const entry = (vehicle.schedule || []).find((candidate) => candidate.id === row.id) || row;
+      const shop = shopFor(row.title);
+      const jobParts = shop ? [] : partsForJob(vehicle, entry, { vehicles, parts, serviceNames });
+      const late = row.status.key === "overdue";
+      add({
+        type: "due",
+        key: `due:${normalizeJob(row.title)}`,
+        group: late ? 0 : 1,
+        rank: late ? 0 : 2,
+        overdue: late,
+        row,
+        shop,
+        parts: jobParts,
+        noFilter: !shop && isOilChange(row.title) && !jobParts.some(({ part }) => /filter/i.test(part.name)),
+      });
+    }
+
+    if (vehicle.mpgDrop) add({ type: "mpg", key: "mpg", group: 1, rank: 5, ...vehicle.mpgDrop });
+    if (vehicle.lastFilledOn && vehicle.usualFillGapDays != null) {
+      const usual = vehicle.usualFillGapDays;
+      const since = daysBetween(vehicle.lastFilledOn, now);
+      if (since > Math.max(usual * 2, usual + 7)) add({ type: "gas", key: "gas", group: 1, rank: 6, since, usual });
+    }
+
+    const extra = jobsToSchedule(vehicle);
+    if (extra.length) add({ type: "unscheduled", key: "unscheduled", group: 2, rank: 7, jobs: extra });
+
+    const oil = (vehicle.schedule || []).find((entry) => isOilChange(entry.title));
+    if (oil && !shopFor(oil.title)) {
+      const known = partsForJob(vehicle, oil, { vehicles, parts, serviceNames }).map(({ part }) => part);
+      for (const [kind, test] of [
+        ["oil filter", /oil filter/i],
+        ["motor oil", /motor oil|\d+w-?\d+/i],
+      ]) {
+        if (known.some((part) => test.test(part.name)) || parts.some((part) => test.test(part.name) && fitsOnly(part, vehicle.id))) continue;
+        add({ type: "missing", key: `missing:${kind}`, group: 2, rank: 8, kind });
+      }
+    }
+
+    const booked = new Set(open.map((service) => normalizeJob(service.title)));
+    const never = (vehicle.schedule || []).filter((entry) => {
+      const key = normalizeJob(entry.title);
+      const done = vehicle.lastDoneByJob ? vehicle.lastDoneByJob[key] : lastDoneFor(entry.title, vehicle.services || []);
+      return !done && !booked.has(key);
+    });
+    if (never.length) add({ type: "never", key: "never", group: 2, rank: 9, titles: never.map((entry) => entry.title) });
+  }
+
+  const byStore = new Map();
+  for (const need of shelfShortages(parts.filter((part) => !((part.shopSnoozedUntil || "") > now)), setAside)) {
+    const store = need.vendor || "";
+    if (!byStore.has(store)) byStore.set(store, []);
+    byStore.get(store).push(need);
+  }
+  for (const [store, needs] of byStore) items.push({ type: "shop", key: `shop:${store}`, group: 1, rank: 4, store, needs });
+
+  return items.sort((a, b) => a.group - b.group || a.rank - b.rank);
+}
 
 // ---------------------------------------------------------------------------
 // Which job a part went on, for visits saved before that was recorded

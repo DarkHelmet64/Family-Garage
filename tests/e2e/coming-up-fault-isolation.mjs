@@ -23,12 +23,12 @@ await page.waitForSelector(".vehicle-row");
 await page.waitForTimeout(500);
 
 const comingUpBody = await page.textContent("#coming-up-body");
-check("Coming Up doesn't collapse into a blanket error", !/Couldn't work out what's coming up/.test(comingUpBody));
+check("Coming Up doesn't collapse into a blanket error", !/Couldn't work out what needs attention/.test(comingUpBody));
 check("Blue Odyssey's real overdue job still shows", /Blue Odyssey/.test(comingUpBody) && /Overdue/.test(comingUpBody));
 check("Red Tacoma's due-soon job still shows too -- fillups failing doesn't touch either vehicle's status", /Red Tacoma/.test(comingUpBody));
 
-const groups = await page.evaluate(() => [...document.querySelectorAll(".plan-vehicle")].map((el) => el.querySelector(".section-title")?.textContent));
-check("both vehicles have their own Coming Up group", groups.includes("Blue Odyssey") && groups.includes("Red Tacoma"));
+const rows = await page.locator('.att-item .row-meta').allTextContents();
+check("both vehicles have their own rows", rows.some((t) => /Blue Odyssey/.test(t)) && rows.some((t) => /Red Tacoma/.test(t)));
 
 report(app.errors);
 await app.close();

@@ -15,12 +15,24 @@ export function escapeHtml(str) {
   return div.innerHTML;
 }
 
-export function showToast(message) {
+// `action` is one thing to do about it -- Undo -- and keeps it up long enough
+// to be tapped.
+export function showToast(message, { action = null, onAction = null } = {}) {
   const toast = document.createElement("div");
   toast.className = "toast";
   toast.textContent = message;
+  if (action) {
+    const button = document.createElement("button");
+    button.className = "toast-action";
+    button.textContent = action;
+    button.addEventListener("click", () => {
+      toast.remove();
+      onAction();
+    });
+    toast.appendChild(button);
+  }
   document.body.appendChild(toast);
-  setTimeout(() => toast.remove(), 2200);
+  setTimeout(() => toast.remove(), action ? 6000 : 2200);
 }
 
 export async function copyToClipboard(text) {

@@ -78,6 +78,9 @@ await page.click('#due-list .plan-row:has(.row-title-text:text-is("Oil change"))
 await page.waitForTimeout(600);
 const oilChange = (await services("v1")).find((s) => s.title === "Oil change" && s.status !== "done");
 check("Plan on a due job makes it a planned service", !!oilChange && !oilChange.committed);
+check("…and opens it to add its parts, since none are set for the job", (await page.locator(".modal [data-parts-add]").count()) === 1);
+await page.click('.modal button:text-is("Cancel")');
+await page.waitForTimeout(500);
 check("…listed under Planned", (await page.locator(openRow("Oil change")).count()) === 1);
 
 report(app.errors);
