@@ -71,11 +71,14 @@ await ok("a long list is cut short", () => {
   assert.match(message.body, /and 4 more$/);
 });
 
-await ok("sent once a day, from 7 where the device is", () => {
+await ok("sent once a day, from the hour picked where the device is, or 7", () => {
   const at = new Date("2026-12-28T12:07:00Z");
   assert.equal(isDue({ timeZone: "America/New_York" }, at), true);
   assert.equal(isDue({ timeZone: "America/Chicago" }, at), false);
   assert.equal(isDue({ timeZone: "America/New_York", lastCheckedOn: "2026-12-28" }, at), false);
+  assert.equal(isDue({ timeZone: "America/New_York", notifyHour: 18 }, at), false);
+  assert.equal(isDue({ timeZone: "America/New_York", notifyHour: 18 }, new Date("2026-12-28T23:07:00Z")), true);
+  assert.equal(isDue({ timeZone: "America/Chicago", notifyHour: 5 }, at), true);
   assert.equal(isDue({ timeZone: "nonsense" }, at), true);
   assert.equal(localTime("Asia/Tokyo", new Date("2026-12-28T20:00:00Z")).day, "2026-12-29");
 });

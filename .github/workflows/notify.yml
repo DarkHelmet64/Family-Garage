@@ -1,11 +1,11 @@
 name: Notifications
 
-# Hourly through the morning in US time zones: each device is sent to once a
-# day, by the first run after 7 AM where it is (see notify/plan.js). Off the
-# hour, when GitHub's scheduler is least busy.
+# Hourly: each device is sent to once a day at most, by the first run after the
+# time it picked, on its own clock (see notify/plan.js). Off the hour, when
+# GitHub's scheduler is least busy.
 on:
   schedule:
-    - cron: "7 11-19 * * *"
+    - cron: "7 * * * *"
   workflow_dispatch:
     inputs:
       test:

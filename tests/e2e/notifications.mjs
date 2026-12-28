@@ -44,6 +44,7 @@ await page.waitForTimeout(500);
 let [device] = await devices();
 check("turning on saves this device's address and time zone", device?.endpoint === "https://push.example/1" && device.keys.auth === "a" && !!device.timeZone);
 check("…for every vehicle, later ones too", device.vehicleIds === null);
+check("…at 7 AM unless changed", device.notifyHour === 7);
 check("…signed up with the real public key", (await page.evaluate(() => window.__keyLength)) === 65);
 check("…and says so with a notification", (await page.evaluate(() => window.__shown)) === "Notifications are on");
 
@@ -51,10 +52,12 @@ await visit();
 await openSettings();
 check("opened again, it says they're on", /They're on for this device/.test(await page.locator(".modal").innerText()));
 await page.locator('.modal .check-chip:has-text("Red Tacoma")').click();
+await page.selectOption("#field-notifyHour", { label: "6 PM" });
 await page.click('.modal button:text-is("Save")');
 await page.waitForTimeout(300);
 [device] = await devices();
 check("a device can follow just one vehicle", device.vehicleIds?.join() === "v1" && (await devices()).length === 1);
+check("…and pick its own time", device.notifyHour === 18);
 
 await page.evaluate(() => localStorage.setItem("fake-endpoint", "https://push.example/2"));
 await visit();

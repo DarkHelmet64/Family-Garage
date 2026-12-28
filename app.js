@@ -420,11 +420,15 @@ function refreshStaleSummaries(vehicles) {
 // Notifications on this device
 //
 // The browser gives this device an address; it's kept in `devices` with the
-// vehicles it wants to hear about, and notify/send.mjs sends to it each
-// morning. Which record is this device's own is remembered here.
+// vehicles it wants to hear about and the hour it wants to, and
+// notify/send.mjs sends to it once a day. Which record is this device's own is remembered here.
 // ---------------------------------------------------------------------------
 
 const DEVICE_KEY = "family-garage-device";
+
+// 5 AM to 9 PM: any later and a run that's behind would land on the next day.
+const NOTIFY_HOURS = Array.from({ length: 17 }, (_x, i) => i + 5);
+const hourLabel = (hour) => `${hour % 12 || 12} ${hour < 12 ? "AM" : "PM"}`;
 
 function thisDevice() {
   try {
@@ -487,9 +491,9 @@ async function openNotificationSettings() {
   const values = await openFormModal({
     title: "Notifications",
     hint: [
-      "Around 7 AM, only when there's something new: jobs due or overdue, scheduled jobs, parts running low, and gas mileage or fill-ups that look off.",
+      "Once a day at most, only when there's something new: jobs due or overdue, scheduled jobs, parts running low, and gas mileage or fill-ups that look off.",
       device ? "They're on for this device." : null,
-      late ? `The last morning check was ${formatISO(device.lastCheckedOn)}, so something has stopped it. Look at the Notifications job under Actions on GitHub.` : null,
+      late ? `The last daily check was ${formatISO(device.lastCheckedOn)}, so something has stopped it. Look at the Notifications job under Actions on GitHub.` : null,
     ]
       .filter(Boolean)
       .join(" "),
@@ -500,6 +504,14 @@ async function openNotificationSettings() {
         type: "checks",
         value: device?.vehicleIds || vehicles.map((vehicle) => vehicle.id),
         options: vehicles.map((vehicle) => ({ value: vehicle.id, label: vehicle.name })),
+      },
+      {
+        name: "notifyHour",
+        label: "What time",
+        type: "select",
+        value: String(device?.notifyHour ?? 7),
+        options: NOTIFY_HOURS.map((hour) => ({ value: String(hour), label: hourLabel(hour) })),
+        hint: "It comes soon after this, sometimes up to an hour or so late.",
       },
     ],
     submitLabel: device ? "Save" : "Turn on",
@@ -532,7 +544,7 @@ async function openNotificationSettings() {
     await openAlertModal("This device couldn't sign up for notifications. Check its connection and try again.");
     return;
   }
-  const fields = { ...subscriptionFields(subscription), vehicleIds };
+  const fields = { ...subscriptionFields(subscription), vehicleIds, notifyHour: Number(values.notifyHour) };
   try {
     if (device) await updateDoc(doc(db, "devices", device.id), fields);
     else {
@@ -548,7 +560,7 @@ async function openNotificationSettings() {
   rememberDevice({ id: thisDevice().id, endpoint: fields.endpoint });
   const registration = await navigator.serviceWorker.ready;
   await registration
-    .showNotification("Notifications are on", { body: "You'll hear from Family Garage in the morning when there's something new.", icon: "icons/icon-192.png", tag: "garage" })
+    .showNotification("Notifications are on", { body: `You'll hear from Family Garage after ${hourLabel(fields.notifyHour)} when there's something new.`, icon: "icons/icon-192.png", tag: "garage" })
     .catch(() => {});
   showToast("Notifications are on");
 }

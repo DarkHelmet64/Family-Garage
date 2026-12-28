@@ -1,4 +1,4 @@
-// What a morning's notification says, worked out from the same list as Needs
+// What a day's notification says, worked out from the same list as Needs
 // attention. Nothing here reads or sends anything: see send.mjs for that.
 import { attentionItems, dateAfterDays, setAsideByPart, normalizeJob, partKind } from "../stats.js";
 import { formatISO } from "../format.js";
@@ -9,7 +9,7 @@ import { formatISO } from "../format.js";
 // what was put off is mentioned again when it returns.
 const FORGET_AFTER_DAYS = 7;
 const MAX_LINES = 6;
-const MORNING_HOUR = 7;
+const DEFAULT_HOUR = 7;
 
 // Everything worth saying today, most pressing first. `key` is what makes one
 // new; `vehicleIds` is who it's about, null for the whole garage.
@@ -134,10 +134,11 @@ export function localTime(timeZone, at = new Date()) {
   return { day: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) };
 }
 
-// The job runs every hour through the morning and this lets one through: the
-// first from 7 AM where the device is. A run that's late or fails is made up
+// The job runs every hour and this lets one a day through: the first from the
+// hour the device picked, on its own clock. A run that's late or fails is made up
 // for by the next.
 export function isDue(device, at = new Date()) {
   const { day, hour } = localTime(device.timeZone, at);
-  return hour >= MORNING_HOUR && device.lastCheckedOn !== day;
+  const from = Number.isInteger(device.notifyHour) ? device.notifyHour : DEFAULT_HOUR;
+  return hour >= from && device.lastCheckedOn !== day;
 }
