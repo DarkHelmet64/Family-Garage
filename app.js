@@ -3063,7 +3063,7 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
         ${negative ? `<span class="row-meta">below zero — worth a recount</span>` : ""}
         <div class="row-actions">
           <button class="ghost use-btn" data-act="use-part" data-id="${part.id}" title="Log what you used">Use</button>
-          <button class="ghost" data-act="log-purchase" data-id="${part.id}" title="Log a purchase">🧾</button>
+          <button class="ghost use-btn" data-act="log-purchase" data-id="${part.id}" title="Log a purchase">Bought</button>
         </div>
       </div>
     </div>

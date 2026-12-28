@@ -590,7 +590,7 @@ owned by a vehicle. Each item has a name, and optionally a **brand**, a
 **category**, a **part number**, a **model**, a **size**, who you **bought it
 from**, what it costs each, and the level to keep it above.
 Anything at or below that level is flagged as running low. Each row has
-**Use** and 🧾 (**Log a purchase**), and every change to the count is logged —
+**Use** and **Bought**, and every change to the count is logged —
 see [The stock log](#the-stock-log). Brands, categories and vendors you've already
 typed are offered back as you type, so "Fram" doesn't become "fram" on the next
 row.
@@ -673,7 +673,7 @@ message in the browser console with a link that sets up the same thing.)
 
 ### Purchases
 
-The 🧾 button on any shelf row is **Log a purchase** — how many, what it cost
+**Bought** on any shelf row logs a purchase — how many, what it cost
 in total, who it was bought from, and the date, defaulting to today. Saving
 adds that quantity onto the shelf and keeps a dated entry of the purchase
 itself: what the part was called and counted in at the time, so a later
