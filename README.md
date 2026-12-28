@@ -539,12 +539,12 @@ stays quick to scroll.
 ## Notifications
 
 **More > Notifications** turns them on for the phone, tablet or computer in your
-hand, and picks which vehicles it hears about. On an iPhone or iPad this only
+hand, and picks which vehicles it hears about and what time. On an iPhone or iPad this only
 works from the Home Screen app (Share > Add to Home Screen), on iOS 16.4 or
 newer.
 
-A device hears at most once a day, from about 7 AM its own time, and only when
-something is new since last time:
+A device hears at most once a day, soon after the time it picked (7 AM unless
+changed), and only when something is new since last time:
 
 - a job becoming due soon, and again when it's overdue
 - a scheduled job the day before, that morning, and once more if its day passes

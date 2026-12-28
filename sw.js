@@ -80,7 +80,7 @@ self.addEventListener("fetch", (event) => {
   );
 });
 
-// The morning's notification, sent by notify/send.mjs. One tag, so an unread
+// The day's notification, sent by notify/send.mjs. One tag, so an unread
 // one is replaced rather than stacked up.
 self.addEventListener("push", (event) => {
   let message = {};

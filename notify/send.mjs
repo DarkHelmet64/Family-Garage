@@ -1,4 +1,4 @@
-// Sends the morning's notifications. Run by .github/workflows/notify.yml; the
+// Sends the day's notifications. Run by .github/workflows/notify.yml; the
 // database is reached the way the app reaches it, through its public rules.
 //
 // This repository's logs are public, so only counts are printed: never a

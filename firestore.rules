@@ -64,7 +64,7 @@ service cloud.firestore {
       allow read: if true;
     }
 
-    // Phones and tablets with notifications turned on. The morning job (see
+    // Phones and tablets with notifications turned on. The hourly job (see
     // notify/send.mjs) reads these with no sign-in, the same as the app, so
     // they're readable too -- but an address here can only be sent to by
     // whoever holds the private key, which isn't in the database or the repo.
