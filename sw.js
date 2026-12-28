@@ -22,6 +22,7 @@ const SHELL_FILES = [
   "import.js",
   "photos.js",
   "firebase-config.js",
+  "push-config.js",
   "manifest.json",
   "icons/icon.svg",
   "icons/apple-touch-icon.png",
@@ -76,5 +77,38 @@ self.addEventListener("fetch", (event) => {
       .catch(() =>
         caches.match(request, { ignoreSearch: request.mode === "navigate" }).then((cached) => cached || Response.error())
       )
+  );
+});
+
+// The morning's notification, sent by notify/send.mjs. One tag, so an unread
+// one is replaced rather than stacked up.
+self.addEventListener("push", (event) => {
+  let message = {};
+  try {
+    message = event.data.json();
+  } catch {
+    // Something has to be shown for every push, or the browser takes the
+    // permission away.
+  }
+  event.waitUntil(
+    self.registration.showNotification(message.title || "Family Garage", {
+      body: message.body || "Something needs attention.",
+      icon: "icons/icon-192.png",
+      tag: "garage",
+      data: { url: message.url || "./" },
+    })
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || "./", self.registration.scope).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window" }).then(async (open) => {
+      const client = open.find((candidate) => candidate.url.startsWith(self.registration.scope));
+      if (!client) return self.clients.openWindow(url);
+      await client.focus();
+      return client.navigate(url).catch(() => self.clients.openWindow(url));
+    })
   );
 });

@@ -64,6 +64,21 @@ service cloud.firestore {
       allow read: if true;
     }
 
+    // Phones and tablets with notifications turned on. The morning job (see
+    // notify/send.mjs) reads these with no sign-in, the same as the app, so
+    // they're readable too -- but an address here can only be sent to by
+    // whoever holds the private key, which isn't in the database or the repo.
+    match /devices/{deviceId} {
+      allow read: if true;
+      allow create, update: if request.resource.data.keys().hasAll(['endpoint', 'keys', 'timeZone'])
+                             && request.resource.data.endpoint is string
+                             && request.resource.data.endpoint.matches('https://.*')
+                             && request.resource.data.endpoint.size() < 2000
+                             && request.resource.data.keys is map
+                             && request.resource.data.timeZone is string;
+      allow delete: if true;
+    }
+
     match /vehicles/{vehicleId} {
       allow read: if true;
       allow create, update: if request.resource.data.keys().hasAll(['name'])
