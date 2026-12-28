@@ -72,7 +72,7 @@ check("a tool's use is logged without touching any count", toolUse?.vehicleName 
 await page.click(`[data-act="log-purchase"][data-id="${wrench.id}"]`);
 await page.waitForSelector(".modal");
 await page.fill("#field-quantity", "1");
-await page.fill("#field-totalCost", "89.99");
+await page.fill("#field-price", "89.99");
 await page.click('.modal button:text-is("Log it")');
 await page.waitForTimeout(300);
 check("buying a tool logs the cost without counting it", (await byName("Torque wrench")).quantity === 0);

@@ -19,7 +19,7 @@ const qtyBefore = await page.evaluate(() => window.__db.parts.find((p) => p.id =
 await page.click('[data-act="log-purchase"][data-id="p1"]');
 await page.waitForSelector(".modal");
 await page.fill("#field-quantity", "4");
-await page.fill("#field-totalCost", "35.96"); // 4 qt @ $8.99
+await page.fill("#field-price", "8.99"); // per qt
 await page.fill("#field-vendor", "NAPA");
 await page.click('.modal button:text-is("Log it")');
 await page.waitForTimeout(300);

@@ -2253,6 +2253,53 @@ function unitText(quantity, unit) {
   return Math.abs(quantity) === 1 || !PLURAL_UNITS[name] ? name : PLURAL_UNITS[name];
 }
 
+// How a part is bought, when that isn't one at a time: a box of 6 qt of oil,
+// a case of 12 cans. The shelf still counts the quart or the can -- what a job
+// uses -- and a purchase is entered by the box, so "bought 2" adds 12.
+const PACKAGE_NAMES = ["box", "case", "pack", "jug", "bottle", "can", "bag", "set"];
+
+function packageOf(part) {
+  const per = Number(part?.perPackage);
+  return part && part.packageName && per > 0 && partKind(part) !== "tool" ? { name: part.packageName, per } : null;
+}
+
+// "box of 6 qt"
+function packageText(part) {
+  const pkg = packageOf(part);
+  return pkg ? `${pkg.name} of ${roundQty(pkg.per)} ${unitText(pkg.per, part.unit)}` : "";
+}
+
+// What one costs the way it's bought: the box's own price where it's known,
+// since a quart's share of it is rounded to the cent and six of those don't
+// always add back up to the box.
+function buyPriceCents(part) {
+  const pkg = packageOf(part);
+  if (!pkg) return part.unitCostCents || null;
+  return part.packageCostCents || (part.unitCostCents ? Math.round(part.unitCostCents * pkg.per) : null);
+}
+
+// "$37.00 per box", "$8.99 per qt", "$9.00 each"
+function buyPriceText(part) {
+  const cents = buyPriceCents(part);
+  if (!cents) return "";
+  const per = packageOf(part)?.name || (part.unit && part.unit !== "each" ? part.unit : null);
+  return `${formatUSD(cents)} ${per ? `per ${per}` : "each"}`;
+}
+
+// What covers a shortfall: whole packages if it comes in them. `units` is in
+// what the shelf counts.
+function packsFor(part, units) {
+  const pkg = packageOf(part);
+  const need = Math.max(0, Number(units) || 0);
+  if (!pkg) return { packages: roundQty(need), units: roundQty(need), text: [roundQty(need), part.unit && part.unit !== "each" ? unitText(need, part.unit) : null].filter((x) => x !== null).join(" ") };
+  const packages = Math.max(1, Math.ceil(need / pkg.per - 1e-9));
+  return {
+    packages,
+    units: roundQty(packages * pkg.per),
+    text: `${packages} ${unitText(packages, pkg.name)} (${roundQty(packages * pkg.per)} ${unitText(2, part.unit)})`,
+  };
+}
+
 const PART_CATEGORIES = [
   "Filters",
   "Fluids",
@@ -2268,9 +2315,8 @@ const PART_CATEGORIES = [
 
 function renderPartsView() {
   $app.innerHTML = `
-    <a class="back-link" href="./">&larr; Garage</a>
     <div class="page-head">
-      <h1><span class="emoji">🔩</span>Parts &amp; supplies</h1>
+      <h1>Inventory</h1>
       <div class="page-head-actions">
         <button class="secondary small" data-act="view-purchases">🧾 Purchases</button>
         <button class="secondary small" data-act="add-part">+ Add a part</button>
@@ -2279,6 +2325,7 @@ function renderPartsView() {
     <p class="hint" id="parts-intro"></p>
     <div class="shelf-tools" id="shelf-tools" hidden>
       <input type="search" id="parts-search" placeholder="Search the shelf" autocomplete="off" />
+      <div class="chip-row" id="parts-vehicles"></div>
       <div class="check-row vendor-filter" id="parts-categories"></div>
     </div>
     <div id="parts-list"><p class="loading">Loading…</p></div>
@@ -2286,7 +2333,9 @@ function renderPartsView() {
 
   // `log` is each part's stock-log entries, newest first, for the line of
   // recent history under it. `search` and `category` narrow what's shown.
-  const state = { parts: [], vehicles: [], reserved: new Map(), log: new Map(), search: "", category: null };
+  // `vehicle` narrows the shelf to what fits one vehicle; `lowOnly` turns it
+  // into the shopping list, grouped by the store each part comes from.
+  const state = { parts: [], vehicles: [], reserved: new Map(), log: new Map(), search: "", category: null, vehicle: null, lowOnly: false };
   document.getElementById("parts-search").addEventListener("input", (event) => {
     state.search = event.target.value;
     draw();
@@ -2297,6 +2346,17 @@ function renderPartsView() {
     if (target.dataset.act === "filter-category") {
       const category = target.dataset.id || null;
       state.category = state.category === category ? null : category;
+      draw();
+      return;
+    }
+    if (target.dataset.act === "filter-vehicle") {
+      const vehicle = target.dataset.id || null;
+      state.vehicle = state.vehicle === vehicle ? null : vehicle;
+      draw();
+      return;
+    }
+    if (target.dataset.act === "filter-low") {
+      state.lowOnly = !state.lowOnly;
       draw();
       return;
     }
@@ -2448,6 +2508,10 @@ function drawParts(listEl, state) {
   }
 
   const parts = visibleParts(state);
+  if (state.lowOnly) {
+    listEl.innerHTML = shoppingListHtml(parts, state);
+    return;
+  }
   if (!parts.length) {
     listEl.innerHTML = `<p class="empty small">Nothing on the shelf matches.</p>`;
     return;
@@ -2484,6 +2548,8 @@ function visibleParts(state) {
   const words = state.search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   return state.parts.filter((part) => {
     if (state.category && String(part.category || "").trim() !== state.category) return false;
+    // Naming no vehicle means it fits anything, so it shows under each.
+    if (state.vehicle && asList(part.fitsVehicleIds).length && !asList(part.fitsVehicleIds).includes(state.vehicle)) return false;
     if (!words.length) return true;
     const text = [part.name, part.brand, part.category, part.partNumber, part.modelNumber, part.size, part.vendor, part.notes]
       .filter(Boolean)
@@ -2501,6 +2567,18 @@ function drawShelfTools(state) {
     a.localeCompare(b)
   );
   if (state.category && !categories.includes(state.category)) state.category = null;
+  if (state.vehicle && !state.vehicles.some((vehicle) => vehicle.id === state.vehicle)) state.vehicle = null;
+  const low = state.parts.filter((part) => isLowStock(part, state.reserved)).length;
+  document.getElementById("parts-vehicles").innerHTML =
+    (state.vehicles.length > 1
+      ? [{ id: "", name: "All" }, ...state.vehicles]
+          .map(
+            (vehicle) => `<button class="chip" data-act="filter-vehicle" data-id="${escapeHtml(vehicle.id)}"
+              aria-pressed="${(state.vehicle || "") === vehicle.id}">${escapeHtml(vehicle.name)}</button>`
+          )
+          .join("")
+      : "") +
+    `<button class="chip low-chip" data-act="filter-low" aria-pressed="${state.lowOnly}">Running low${low ? ` · ${low}` : ""}</button>`;
   document.getElementById("parts-categories").innerHTML =
     categories.length > 1
       ? `<button class="secondary small vendor-chip${state.category ? "" : " active"}" data-act="filter-category" data-id="">All</button>` +
@@ -2582,8 +2660,9 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
     part.partNumber ? `#${part.partNumber}` : null,
     part.modelNumber ? `model ${part.modelNumber}` : null,
     part.size || null,
+    packageText(part) || null,
     part.vendor ? `from ${part.vendor}` : null,
-    part.unitCostCents ? `${formatUSD(part.unitCostCents)} each` : null,
+    buyPriceText(part) || null,
     part.minQuantity ? `keep ${part.minQuantity}+` : null,
   ]
     .filter(Boolean)
@@ -2618,6 +2697,61 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
   `;
 }
 
+// The shelf as a shopping list: what's running low, grouped by where it's
+// bought, each with how much to buy -- in whole packages when it comes in
+// them -- and Bought, which opens the purchase sheet with that filled in.
+function shoppingListHtml(parts, state) {
+  const shortages = shelfShortages(parts, state.reserved);
+  if (!shortages.length) return `<p class="empty small">Nothing's running low${state.vehicle ? " for this vehicle" : ""}.</p>`;
+  const byStore = new Map();
+  let total = 0;
+  for (const need of shortages) {
+    const part = parts.find((candidate) => candidate.id === need.partId);
+    const buy = packsFor(part, need.short || (need.floor === null ? 1 : 0) || 1);
+    const cost = Math.round((buyPriceCents(part) || 0) * buy.packages);
+    total += cost;
+    const store = need.vendor || "";
+    if (!byStore.has(store)) byStore.set(store, { rows: [], cost: 0 });
+    const group = byStore.get(store);
+    group.cost += cost;
+    group.rows.push({ need, part, buy, cost });
+  }
+  const stores = [...byStore.keys()].sort((a, b) => (!a) - (!b) || a.localeCompare(b));
+  const count = shortages.length;
+  return `
+    <p class="hint shopping-summary">${count} item${count === 1 ? "" : "s"} to buy${total ? ` · about ${escapeHtml(formatUSD(total))}` : ""}.</p>
+    ${stores
+      .map((store) => {
+        const group = byStore.get(store);
+        return `<div class="section-title row-title">${escapeHtml(store ? `Buy at ${store}` : "No store set")}
+            ${group.cost ? `<span class="store-cost">about ${escapeHtml(formatUSD(group.cost))}</span>` : ""}</div>
+          <div class="list">${group.rows
+            .map(
+              ({ need, part, buy, cost }) => `
+            <div class="row shop-row" data-id="${escapeHtml(part.id)}">
+              <div class="row-main">
+                <span class="row-title-text">${escapeHtml([part.name, part.size].filter(Boolean).join(" · "))}</span>
+                <span class="row-meta">${escapeHtml(
+                  [
+                    `Buy ${buy.text}`,
+                    `${need.setAside > 0 ? `${roundQty(need.quantity)} free after planned jobs` : `have ${roundQty(need.quantity)}`}${need.floor !== null ? `, keep ${roundQty(need.floor)}+` : ""}`,
+                    cost ? `about ${formatUSD(cost)}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")
+                )}</span>
+              </div>
+              <div class="row-side">
+                <button class="secondary small" data-act="buy-short" data-id="${escapeHtml(part.id)}" data-short="${buy.units}">Bought</button>
+              </div>
+            </div>`
+            )
+            .join("")}</div>`;
+      })
+      .join("")}
+  `;
+}
+
 function handlePartsAction(action, id, state) {
   switch (action) {
     case "add-part":
@@ -2631,6 +2765,11 @@ function handlePartsAction(action, id, state) {
     case "log-purchase": {
       const part = state.parts.find((candidate) => candidate.id === id);
       return part ? openPurchaseForm(part, state) : null;
+    }
+    case "buy-short": {
+      const part = state.parts.find((candidate) => candidate.id === id);
+      const short = Number(document.querySelector(`[data-act="buy-short"][data-id="${CSS.escape(id)}"]`)?.dataset.short) || null;
+      return part ? openPurchaseForm(part, state, { quantity: short }) : null;
     }
     case "view-purchases":
       location.search = "?purchases";
@@ -2713,6 +2852,8 @@ async function recordPurchase(part, payload) {
     unitCostCents: payload.totalCents && payload.quantity ? Math.round(payload.totalCents / payload.quantity) : null,
     vendor: payload.vendor || null,
     notes: payload.notes || null,
+    packages: payload.packages ?? null,
+    packageName: payload.packageName ?? null,
   });
 }
 
@@ -2720,42 +2861,83 @@ async function recordPurchase(part, payload) {
 // the shelf is still correctly stocked, just missing its record, rather than
 // a logged purchase that never actually landed on the shelf.
 async function logPartPurchase(part, payload) {
+  // The price and the store paid last become the part's own, so the next
+  // shopping list estimates from what it actually costs now.
+  const latest = {};
+  if (payload.totalCents && payload.quantity) latest.unitCostCents = Math.round(payload.totalCents / payload.quantity);
+  if (payload.totalCents && payload.packages) latest.packageCostCents = Math.round(payload.totalCents / payload.packages);
+  if (payload.vendor) latest.vendor = payload.vendor;
   if (partKind(part) !== "tool") {
-    await updateDoc(doc(db, "parts", part.id), { quantity: increment(payload.quantity), updatedAt: serverTimestamp() });
+    await updateDoc(doc(db, "parts", part.id), { quantity: increment(payload.quantity), ...latest, updatedAt: serverTimestamp() });
+  } else if (Object.keys(latest).length) {
+    await updateDoc(doc(db, "parts", part.id), { ...latest, updatedAt: serverTimestamp() });
   }
   await recordPurchase(part, payload);
 }
 
 async function openPurchaseForm(part, state, { quantity = null } = {}) {
+  const pkg = packageOf(part);
+  const tool = partKind(part) === "tool";
+  const unitsOf = (n) => (pkg ? n * pkg.per : n);
+  // A shortfall handed in from elsewhere is in what the shelf counts; the
+  // sheet asks in whole packages when the part comes in them.
+  const startWith = quantity != null ? (pkg ? packsFor(part, quantity).packages : roundQty(quantity)) : null;
+  const calcLine = (n, price) => {
+    const count = Number(n);
+    if (!(count > 0)) return "";
+    const parts = [];
+    if (pkg) parts.push(`= ${roundQty(unitsOf(count))} ${unitText(2, part.unit)}`);
+    if (Number(price) > 0) parts.push(`${formatUSD(Math.round(Number(price) * 100 * count))} in all`);
+    return parts.join(" · ");
+  };
+  const refreshCalc = (_value, overlay) => {
+    const value = (name) => overlay.querySelector(`[data-field="${name}"]`)?.value || "";
+    const fieldEl = overlay.querySelector('[data-field="quantity"]')?.closest(".field");
+    if (!fieldEl) return;
+    let hintEl = fieldEl.querySelector(".field-hint");
+    if (!hintEl) {
+      hintEl = document.createElement("span");
+      hintEl.className = "field-hint buy-calc";
+      fieldEl.appendChild(hintEl);
+    }
+    hintEl.textContent = calcLine(value("quantity"), value("price"));
+    hintEl.hidden = !hintEl.textContent;
+  };
   const values = await openFormModal({
     title: `Log a purchase`,
-    hint: `Adds to ${part.name}'s shelf count and keeps a dated record of what it cost.`,
+    hint: pkg
+      ? `${part.name} comes in a ${packageText(part)}. Say how many ${unitText(2, pkg.name)} you bought.`
+      : `Adds to ${part.name}'s shelf count and keeps a dated record of what it cost.`,
     fields: [
       { name: "purchasedOn", label: "Date", type: "date", half: true, value: todayISO() },
       {
         name: "quantity",
-        label: partKind(part) === "tool" ? "How many" : `How many (${unitText(2, part.unit)})`,
+        label: tool ? "How many" : pkg ? `How many ${unitText(2, pkg.name)}` : `How many (${unitText(2, part.unit)})`,
         type: "number",
-        step: "0.01",
+        step: pkg ? "1" : "0.01",
         min: 0,
-        inputmode: "decimal",
+        inputmode: pkg ? "numeric" : "decimal",
         half: true,
-        placeholder: "4",
-        value: quantity != null ? String(roundQty(quantity)) : "",
+        placeholder: pkg ? "1" : "4",
+        value: startWith != null ? String(startWith) : "",
+        onChange: refreshCalc,
+        fireOnOpen: true,
       },
       {
-        name: "totalCost",
-        label: "Total cost (optional)",
+        name: "price",
+        label: tool ? "Price (optional)" : pkg ? `Price per ${pkg.name} (optional)` : `Price ${part.unit && part.unit !== "each" ? `per ${part.unit}` : "each"} (optional)`,
         type: "number",
         step: "0.01",
         min: 0,
         inputmode: "decimal",
         half: true,
-        placeholder: "45.99",
+        value: buyPriceCents(part) ? (buyPriceCents(part) / 100).toFixed(2) : "",
+        placeholder: pkg ? "37.00" : "8.99",
+        onChange: refreshCalc,
       },
       {
         name: "vendor",
-        label: "Bought from (optional)",
+        label: "From (optional)",
         type: "text",
         half: true,
         value: part.vendor || "",
@@ -2765,21 +2947,25 @@ async function openPurchaseForm(part, state, { quantity = null } = {}) {
     ],
     submitLabel: "Log it",
     validate: (v) => {
-      if (!(Number(v.quantity) > 0)) return "How many did you buy?";
-      if (v.totalCost && !Number.isFinite(Number(v.totalCost))) return "That cost doesn't look like a number.";
+      if (!(Number(v.quantity) > 0)) return `How many ${pkg ? unitText(2, pkg.name) : ""} did you buy?`.replace("  ", " ");
+      if (pkg && !Number.isInteger(Number(v.quantity))) return `Whole ${unitText(2, pkg.name)}, please — a part-used one is a Recount.`;
+      if (v.price && !Number.isFinite(Number(v.price))) return "That price doesn't look like a number.";
       return null;
     },
   });
   if (!values) return;
 
+  const count = Number(values.quantity);
   await logPartPurchase(part, {
-    quantity: Number(values.quantity),
-    totalCents: values.totalCost ? dollarsToCents(values.totalCost) : null,
+    quantity: unitsOf(count),
+    totalCents: values.price ? Math.round(dollarsToCents(values.price) * count) : null,
     vendor: values.vendor || null,
     purchasedOn: values.purchasedOn,
     notes: values.notes || null,
+    packages: pkg ? count : null,
+    packageName: pkg ? pkg.name : null,
   });
-  showToast("Purchase logged");
+  showToast(pkg ? `Added ${roundQty(unitsOf(count))} ${unitText(2, part.unit)}` : "Purchase logged");
   return true;
 }
 
@@ -2910,8 +3096,10 @@ function stockEntryLabel(entry) {
     case "job":
       if (entry.done && entry.change <= 0) return `Used on ${entry.serviceTitle || "a job"}`;
       return entry.change < 0 ? `Out for ${entry.serviceTitle || "a job"}` : `Back from ${entry.serviceTitle || "a job"}`;
-    default:
-      return entry.vendor ? `Bought from ${entry.vendor}` : "Bought";
+    default: {
+      const packs = entry.packages && entry.packageName ? ` ${roundQty(entry.packages)} ${unitText(entry.packages, entry.packageName)}` : "";
+      return entry.vendor ? `Bought${packs} from ${entry.vendor}` : `Bought${packs}`;
+    }
   }
 }
 
@@ -2948,7 +3136,9 @@ function fillPartTemplate(overlay, part) {
   set("useUnit", part?.useUnit || "");
   set("unitsPerBuyUnit", part?.unitsPerBuyUnit != null ? String(part.unitsPerBuyUnit) : "");
   set("minQuantity", part?.minQuantity != null ? String(part.minQuantity) : "");
-  set("unitCost", part?.unitCostCents ? (part.unitCostCents / 100).toFixed(2) : "");
+  set("packageName", packageOf(part)?.name || "");
+  set("perPackage", packageOf(part) ? String(packageOf(part).per) : "");
+  set("unitCost", part && buyPriceCents(part) ? (buyPriceCents(part) / 100).toFixed(2) : "");
   set("notes", part?.notes || "");
   const fits = new Set(asList(part?.fitsVehicleIds));
   overlay.querySelectorAll('[data-check="fitsVehicleIds"]').forEach((box) => {
@@ -3035,7 +3225,7 @@ async function openPartHistory(part, state) {
 
   const overlay = buildModal(`
     <h2>${escapeHtml(part.name)}</h2>
-    <p class="hint">${escapeHtml(partKind(part) === "tool" ? "Reusable" : `${formatQuantity(part)} on the shelf`)}${part.vendor ? ` · from ${part.vendor}` : ""}${part.unitCostCents ? ` · ${escapeHtml(formatUSD(part.unitCostCents))} each` : ""}</p>
+    <p class="hint">${escapeHtml(partKind(part) === "tool" ? "Reusable" : `${formatQuantity(part)} on the shelf`)}${part.vendor ? ` · from ${part.vendor}` : ""}${buyPriceText(part) ? ` · ${escapeHtml(buyPriceText(part))}` : ""}</p>
     <div class="section-title">Bought${bought.length ? ` (${bought.length})` : ""}</div>
     ${bought.length ? `<div class="list">${bought.map(boughtRowHtml).join("")}</div>` : `<p class="empty small">Nothing logged yet.</p>`}
     ${
@@ -3128,9 +3318,16 @@ function applyPartKind(overlay, kind = overlay.querySelector('[data-field="kind"
   for (const name of ["unit", "quantity", "minQuantity"]) show(name, !tool);
   show("useUnit", measure);
   show("unitsPerBuyUnit", measure && !!value("useUnit"));
+  show("packageName", !tool);
+  show("perPackage", !tool && !!value("packageName"));
 
   const unit = value("unit") || "each";
   const units = unitText(2, unit);
+  if (value("packageName")) {
+    label("perPackage", `How many ${units} in one ${value("packageName")}`);
+    const per = Number(value("perPackage"));
+    hint("perPackage", per > 0 ? `Buying 2 adds ${roundQty(per * 2)} ${units} to the shelf.` : "");
+  }
   if (measure) {
     label("unit", "Comes in");
     label("useUnit", "Measured in (optional)");
@@ -3145,6 +3342,7 @@ function applyPartKind(overlay, kind = overlay.querySelector('[data-field="kind"
     label("minQuantity", "Running low at (optional)");
     label("unitCost", tool ? "Cost (optional)" : "Cost each (optional)");
   }
+  if (!tool && value("packageName")) label("unitCost", `Cost per ${value("packageName")} (optional)`);
 }
 
 async function openPartForm(existing, state) {
@@ -3288,6 +3486,27 @@ async function openPartForm(existing, state) {
         onChange: (_size, overlay) => applyPartKind(overlay),
       },
       {
+        name: "packageName",
+        label: "How is it packaged?",
+        type: "select",
+        half: true,
+        value: existing?.packageName || "",
+        options: [{ value: "", label: "One at a time" }, ...PACKAGE_NAMES.map((name) => ({ value: name, label: `In a ${name}` }))],
+        onChange: (_name, overlay) => applyPartKind(overlay),
+      },
+      {
+        name: "perPackage",
+        label: "How many in one",
+        type: "number",
+        step: "0.01",
+        inputmode: "decimal",
+        min: 0,
+        half: true,
+        value: existing?.perPackage != null ? String(existing.perPackage) : "",
+        placeholder: "6",
+        onChange: (_n, overlay) => applyPartKind(overlay),
+      },
+      {
         name: "minQuantity",
         label: "Running low at (optional)",
         type: "number",
@@ -3307,7 +3526,7 @@ async function openPartForm(existing, state) {
         inputmode: "decimal",
         min: 0,
         half: true,
-        value: existing?.unitCostCents ? (existing.unitCostCents / 100).toFixed(2) : "",
+        value: existing && buyPriceCents(existing) ? (buyPriceCents(existing) / 100).toFixed(2) : "",
         placeholder: "8.99",
       },
       {
@@ -3338,6 +3557,7 @@ async function openPartForm(existing, state) {
       if (!v.name) return "What is it called?";
       if (v.kind === "tool") return null;
       if (v.quantity && !Number.isFinite(Number(v.quantity))) return "That quantity doesn't look like a number.";
+      if (v.packageName && !(Number(v.perPackage) > 0)) return `Say how many ${unitText(2, v.unit || "each")} come in one ${v.packageName}.`;
       if (v.kind !== "measure") return null;
       if (v.useUnit && v.useUnit === v.unit) return "Pick a different unit than it comes in, or leave this blank.";
       if (v.useUnit && !(Number(v.unitsPerBuyUnit) > 0)) return `Say how many ${v.useUnit} are in one ${v.unit}.`;
@@ -3376,8 +3596,15 @@ async function openPartForm(existing, state) {
     unit: kind === "tool" ? "each" : values.unit || "each",
     useUnit: measured ? values.useUnit : null,
     unitsPerBuyUnit: measured ? Number(values.unitsPerBuyUnit) : null,
+    packageName: kind !== "tool" && values.packageName ? values.packageName : null,
+    perPackage: kind !== "tool" && values.packageName ? Number(values.perPackage) : null,
     minQuantity: kind !== "tool" && values.minQuantity ? Number(values.minQuantity) : null,
-    unitCostCents: values.unitCost ? dollarsToCents(values.unitCost) : null,
+    // Typed per package when it comes in one; a job is still charged by what
+    // the shelf counts.
+    unitCostCents: values.unitCost
+      ? Math.round(dollarsToCents(values.unitCost) / (kind !== "tool" && values.packageName ? Number(values.perPackage) : 1))
+      : null,
+    packageCostCents: values.unitCost && kind !== "tool" && values.packageName ? dollarsToCents(values.unitCost) : null,
     notes: values.notes || null,
     updatedAt: serverTimestamp(),
   };
