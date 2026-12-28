@@ -52,6 +52,7 @@ check("editing a booked job doesn't move the shelf", (await oilQty()) === baseli
 
 // 3. Finishing it takes its parts off.
 await page.click(`${row("Belt replacement")} [data-act="complete-service"]`);
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Mark done")');
 await page.waitForTimeout(500);

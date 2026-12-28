@@ -71,6 +71,7 @@ await page.waitForSelector(".hero-figure");
 // 4. Marking a booked job done takes its parts off and logs "Used on" once.
 const oilBefore = await qty("p1");
 await page.click('.service-row:has(.row-title-text:text-is("Brake pads")) [data-act="complete-service"]');
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Mark done")');
 await page.waitForTimeout(500);

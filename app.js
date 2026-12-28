@@ -1853,7 +1853,7 @@ async function handleGarageAction(action, id, state) {
         ? entry.partsNeeded
         : defaultPartsFor(ws.serviceNames, entry.title, vehicleId) || [];
     if (action === "already-done") {
-      return openCompletedServiceForm(ws, null, ws.odometerMiles, { preset: { title: entry.title, shop, partsNeeded } });
+      return finishJobs(ws, { preset: { title: entry.title, shop, partsNeeded } });
     }
     const booked = await bookScheduleEntry(
       vehicleId,
@@ -2144,10 +2144,69 @@ function finishService(ws, service) {
       ? ws.services.filter((other) => other.status !== "done" && isCommitted(other) && other.dueOn === service.dueOn)
       : [];
   if (sameDay.length > 1) {
-    const ordered = [service, ...sameDay.filter((other) => other.id !== service.id)];
-    return openCompletedServiceForm(ws, null, ws.odometerMiles, { folding: ordered });
+    return finishJobs(ws, { records: [service, ...sameDay.filter((other) => other.id !== service.id)] });
   }
-  return openCompletedServiceForm(ws, service, ws.odometerMiles, { completing: true });
+  return finishJobs(ws, { records: [service] });
+}
+
+const VISITS_FIRST = 5;
+
+// A job that's been done either gets a record of its own or joins a visit
+// already logged, so one trip doesn't end up as two records. `records` are
+// planned or scheduled jobs; `preset` is one straight off the schedule.
+async function finishJobs(ws, { records = null, preset = null }) {
+  const visits = ws.services
+    .filter((service) => service.status === "done")
+    .sort((a, b) => String(b.servicedOn || "").localeCompare(String(a.servicedOn || "")));
+  let choice = "new";
+  if (visits.length) {
+    choice = await openPickerModal({
+      title: records?.length > 1 ? `Where do these ${records.length} jobs go?` : `Where does "${preset?.title || records[0].title}" go?`,
+      moreLabel: `Show ${visits.length - VISITS_FIRST} older`,
+      options: [
+        { value: "new", label: "+ A new record" },
+        ...visits.map((visit, index) => {
+          const titles = serviceItems(visit).map((item) => item.title).filter(Boolean);
+          return {
+            value: visit.id,
+            heading: index === 0 ? "Or add to a visit you've logged" : null,
+            later: index >= VISITS_FIRST,
+            label: [
+              visit.servicedOn ? formatISO(visit.servicedOn, { withYear: true }) : "No date",
+              visit.odometerMiles != null ? formatMiles(visit.odometerMiles) : null,
+              visit.shop || null,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            detail: titles.slice(0, 4).join(", ") + (titles.length > 4 ? ` and ${titles.length - 4} more` : ""),
+          };
+        }),
+      ],
+    });
+  }
+  if (!choice) return false;
+  if (choice !== "new") {
+    const visit = visits.find((candidate) => candidate.id === choice);
+    // A record says once where all its parts came from, so parts from the
+    // shelf and parts a shop supplied can't share one without the shelf count
+    // going wrong.
+    const sources = new Set(
+      [...(asList(visit.parts).length ? [visit] : []), ...(records || []).filter((record) => asList(record.partsNeeded).length)].map(
+        (record) => record.partsFrom === "shop"
+      )
+    );
+    if (sources.size > 1) {
+      await openAlertModal(
+        "Some of these parts came from your shelf and some were supplied by the shop, and one record can't hold both. Pick another visit, or log it as a new record."
+      );
+      return finishJobs(ws, { records, preset });
+    }
+    return openCompletedServiceForm(ws, visit, ws.odometerMiles, { attaching: { records: records || [], preset } });
+  }
+  if (preset) return openCompletedServiceForm(ws, null, ws.odometerMiles, { preset });
+  return records.length > 1
+    ? openCompletedServiceForm(ws, null, ws.odometerMiles, { folding: records })
+    : openCompletedServiceForm(ws, records[0], ws.odometerMiles, { completing: true });
 }
 
 // What each vehicle's own schedule says is overdue or due soon and isn't
@@ -5030,26 +5089,59 @@ async function openScheduleServiceForm(state, existing, odometerMiles, { stage =
 // are then deleted. Unlike folding there's no partial-match safety valve:
 // picking records to combine is already the deliberate step, so there's
 // nothing left to second-guess once the sheet opens.
-async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null, preset = null } = {}) {
+//
+// `attaching` adds jobs to `existing`, a visit already logged: open records,
+// which come off the list the way folded ones do, or a job straight off the
+// schedule. The visit keeps everything it had.
+async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null, preset = null, attaching = null } = {}) {
+  if (attaching) {
+    folding = attaching.records;
+    preset = attaching.preset;
+  }
   const isEditingDone = existing && existing.status === "done";
   const [{ photos: existingPhotos, error: photoError }, shops, combiningPhotos] = await Promise.all([
     existing ? loadServicePhotos(state.id, existing.id) : { photos: [], error: null },
     knownShops(state),
-    combining ? Promise.all(combining.map((record) => loadServicePhotos(state.id, record.id))) : [],
+    combining || attaching ? Promise.all((combining || folding).map((record) => loadServicePhotos(state.id, record.id))) : [],
   ]);
   // Photos already on a record being merged in read as if they were already on
   // this one -- stripped of their old id, so saving writes them fresh under
   // this record instead of trying to update someone else's document.
-  const mergedPhotos = combining
+  const mergedPhotos = combining || attaching
     ? [...existingPhotos, ...combiningPhotos.flatMap((loaded) => loaded.photos).map(({ id, ...rest }) => rest)]
     : existingPhotos;
   const laborCentsSoFar = combining
     ? (existing?.laborCostCents || 0) + combining.reduce((sum, record) => sum + (record.laborCostCents || 0), 0)
     : folding
-      ? folding.reduce((sum, record) => sum + (record.laborCostCents || 0), 0)
+      ? folding.reduce((sum, record) => sum + (record.laborCostCents || 0), existing?.laborCostCents || 0)
       : existing?.laborCostCents || 0;
+  // What joins the visit: its jobs, less any it already lists, and the parts
+  // those jobs take -- but not a part it already lists for the same job.
+  const already = new Set(attaching ? serviceItems(existing).map((item) => normalizeJob(item.title)) : []);
+  const isNew = (title) => !already.has(normalizeJob(title));
+  const newItems = !attaching
+    ? []
+    : preset
+      ? [{ title: preset.title, costCents: null, notes: null }].filter((item) => isNew(item.title))
+      : folding.flatMap((record) => serviceItems(record)).filter((item) => isNew(item.title));
+  const newParts = !attaching
+    ? []
+    : preset
+      ? existing.partsFrom === "shop" || !isNew(preset.title)
+        ? []
+        : preset.partsNeeded.map((need) => ({ ...need, forJob: need.forJob || preset.title }))
+      : partsNeededAcross(folding).filter((need) => isNew(need.forJob) || !asList(existing.parts).some((used) => used.partId === need.partId));
+  // With no parts of its own, the visit goes by where the new jobs' came from.
+  const attachedFrom =
+    attaching && !asList(existing.parts).length && newParts.length && !preset
+      ? folding.some((record) => record.partsFrom === "shop")
+        ? "shop"
+        : "shelf"
+      : existing?.partsFrom;
   const values = await openFormModal({
-    title: combining
+    title: attaching
+      ? "Add to this visit"
+      : combining
       ? "Combine into one visit"
       : folding
         ? "Log these as one visit"
@@ -5063,7 +5155,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         name: "items",
         label: "What was done",
         type: "list",
-        value: combining
+        value: attaching
+          ? [...serviceItems(existing), ...newItems]
+          : combining
           ? [...serviceItems(existing), ...combining.flatMap((record) => serviceItems(record))]
           : existing
             ? serviceItems(existing)
@@ -5077,7 +5171,11 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         // this record's cost, so it has to count labor along with the items
         // -- otherwise it stops matching the receipt the moment there's any.
         extraCostField: "laborCost",
-        hint: combining
+        hint: attaching
+          ? newItems.length
+            ? "The new job is at the bottom. Add its cost if it had one."
+            : "This visit already lists that job, so there's no new line."
+          : combining
           ? "Everything from the records you picked, as one trip. Their costs and parts came with them — check the total before saving."
           : folding
             ? "Everything on the service list, as one trip. Put a cost against each job, and take off any line you didn't have done — those stay on the list."
@@ -5101,7 +5199,8 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         value:
           existing?.odometerMiles != null
             ? String(existing.odometerMiles)
-            : odometerMiles !== null
+            : // An old visit with no mileage wasn't at today's.
+              odometerMiles !== null && !attaching
               ? String(odometerMiles)
               : "",
       },
@@ -5110,7 +5209,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         label: "Shop (optional)",
         type: "text",
         half: true,
-        value: combining ? sharedShop([existing, ...combining]) : existing?.shop || (folding ? sharedShop(folding) : "") || preset?.shop || "",
+        value: combining ? sharedShop([existing, ...combining]) : attaching ? existing.shop || "" : existing?.shop || (folding ? sharedShop(folding) : "") || preset?.shop || "",
         placeholder: "Dave's Auto",
         suggestions: shops,
       },
@@ -5133,8 +5232,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         name: "partsFrom",
         label: "Parts from",
         type: "select",
-        value:
-          existing?.partsFrom === "shop" || (folding || []).some((record) => record.partsFrom === "shop") || preset?.shop ? "shop" : "shelf",
+        value: attaching
+          ? attachedFrom === "shop" ? "shop" : "shelf"
+          : existing?.partsFrom === "shop" || (folding || []).some((record) => record.partsFrom === "shop") || preset?.shop ? "shop" : "shelf",
         options: [
           { value: "shelf", label: "My shelf" },
           { value: "shop", label: "The shop supplied them" },
@@ -5150,7 +5250,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         // second trip to the shelf now; a whole visit starts from what all of
         // its jobs had reserved, added up the same way. Change the picked
         // parts here and only the difference moves, in either direction.
-        value: combining
+        value: attaching
+          ? [...asList(existing.parts), ...newParts]
+          : combining
           ? [...(existing?.parts || []), ...combining.flatMap((record) => record.parts || [])]
           : existing?.parts ||
             (completing && existing ? existing.partsNeeded : null) ||
@@ -5175,7 +5277,11 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
           ? "Receipts couldn't be loaded — publish firestore.rules from the repo in your Firebase console. Everything else here still saves."
           : "Photographed receipts are shrunk to fit before they're saved — enough to read, not enough to fill up your database.",
       },
-      {
+      // Repeating is about one job, and this visit has others: a job being
+      // added brings its own interval with it (below).
+      ...(attaching
+        ? []
+        : [{
         name: "repeatMiles",
         label: "Do it again in (mi)",
         type: "number",
@@ -5194,10 +5300,10 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         half: true,
         value: existing?.repeatMonths != null ? String(existing.repeatMonths) : "",
         placeholder: "6",
-      },
+      },]),
     ],
-    submitLabel: combining ? "Combine records" : folding ? "Log the visit" : completing ? "Mark done" : "Save",
-    destructive: isEditingDone ? { label: "Delete this service record" } : null,
+    submitLabel: attaching ? "Add to visit" : combining ? "Combine records" : folding ? "Log the visit" : completing ? "Mark done" : "Save",
+    destructive: isEditingDone && !attaching ? { label: "Delete this service record" } : null,
     validate: (v) => {
       const named = (v.items || []).filter((item) => item.title);
       if (!named.length) return "What was done? Add at least one item.";
@@ -5237,8 +5343,8 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     // Notes belong to the item they're about now; the field stays on the record
     // so anything written before this still reads back.
     notes: null,
-    repeatMiles,
-    repeatMonths,
+    repeatMiles: attaching ? existing.repeatMiles ?? null : repeatMiles,
+    repeatMonths: attaching ? existing.repeatMonths ?? null : repeatMonths,
     dueOn: null,
     dueOdometerMiles: null,
     parts: partsUsed,
@@ -5321,6 +5427,8 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     // A job going from booked to done says it used its parts even though the
     // shelf doesn't move -- they came off when it was booked.
     finishing: existing?.status === "scheduled" || foldedAway.length > 0,
+    // What the visit had already used is in the log from when it was saved.
+    earlier: attaching ? partsBefore : [],
   }).catch((err) => console.warn("Couldn't log the visit's parts", err));
 
   // A combined-away record is absorbed whole, not judged item by item -- its
@@ -5336,21 +5444,28 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
 
   // A repeat interval schedules the next one straight away, which is the whole
   // point of recording "every 5,000 miles" -- otherwise it lives in your head.
-  if (repeatMiles || repeatMonths) {
-    await addDoc(services, {
-      title: payload.title,
+  const scheduleNext = (title, everyMiles, everyMonths, shop) =>
+    addDoc(services, {
+      title,
       status: "scheduled",
-      dueOn: repeatMonths ? addMonthsISO(values.servicedOn, repeatMonths) : null,
-      dueOdometerMiles: repeatMiles && odo !== null ? odo + repeatMiles : null,
-      shop: values.shop || null,
+      dueOn: everyMonths ? addMonthsISO(values.servicedOn, everyMonths) : null,
+      dueOdometerMiles: everyMiles && odo !== null ? odo + everyMiles : null,
+      shop: shop || null,
       notes: null,
       servicedOn: null,
       odometerMiles: null,
       costCents: null,
-      repeatMiles,
-      repeatMonths,
+      repeatMiles: everyMiles || null,
+      repeatMonths: everyMonths || null,
       createdAt: serverTimestamp(),
     });
+  if (attaching) {
+    for (const record of foldedAway.filter((candidate) => candidate.repeatMiles || candidate.repeatMonths)) {
+      await scheduleNext(record.title, record.repeatMiles, record.repeatMonths, record.shop);
+    }
+    showToast(`Added to your ${formatISO(values.servicedOn, { withYear: "auto" })} visit`);
+  } else if (repeatMiles || repeatMonths) {
+    await scheduleNext(payload.title, repeatMiles, repeatMonths, values.shop);
     showToast("Logged — next one scheduled");
   } else if (combining) {
     showToast(`Combined ${combining.length + 1} records into one visit`);
@@ -5889,7 +6004,9 @@ async function applyPartUsage(before, after, job = {}) {
 // parts came off when it was booked. Logged when the shelf moved, or when the
 // visit is the moment a booked job became done; re-saving a finished visit
 // unchanged logs nothing.
-async function logVisitParts(before, after, { vehicleId, title, on, finishing }) {
+// `earlier` is what the visit had already used and logged, when more is being
+// added to it: only the rest is logged now.
+async function logVisitParts(before, after, { vehicleId, title, on, finishing, earlier = [] }) {
   const byPart = new Map();
   const tally = (list, key) => {
     for (const used of list || []) {
@@ -5905,18 +6022,21 @@ async function logVisitParts(before, after, { vehicleId, title, on, finishing })
 
   for (const [partId, part] of byPart) {
     const change = roundQty(part.before - part.after);
-    if (!change && !(finishing && part.after)) continue;
+    const had = earlier.filter((used) => used.partId === partId);
+    const used = roundQty(part.after - had.reduce((sum, row) => sum + (Number(row.quantity) || 0), 0));
+    if (!change && !(finishing && used > 0)) continue;
+    const jobs = part.jobs.filter((job) => !had.some((row) => row.forJob === job));
     await logStock(
       { id: partId, name: part.name },
       {
         kind: "job",
         done: true,
         change,
-        quantity: roundQty(part.after || Math.abs(change)),
+        quantity: used > 0 ? used : Math.abs(change),
         unit: part.unit || "each",
         on,
         vehicleId,
-        serviceTitle: part.jobs.join(", ") || title || null,
+        serviceTitle: (jobs.length ? jobs : part.jobs).join(", ") || title || null,
       }
     );
   }

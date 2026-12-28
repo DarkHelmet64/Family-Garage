@@ -66,6 +66,7 @@ check("…and it moves under Scheduled", /Scheduled[\s\S]*Cabin air filter/.test
 
 // Mark it done from the Service tab.
 await page.click(`${openRow("Cabin air filter")} [data-act="done-open"]`);
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("Mark done")');
 await page.waitForTimeout(600);

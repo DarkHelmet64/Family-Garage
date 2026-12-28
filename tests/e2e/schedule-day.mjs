@@ -79,6 +79,7 @@ check("…and nothing is left to schedule", (await page.locator('[data-act="sche
 
 // 4. Mark done on one: the other booked that day comes along, as one visit.
 await page.click('#open-services .open-service-row:has(.row-title-text:text-is("Brake pads")) [data-act="done-open"]');
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 check("Mark done brings the same-day job along", (await page.locator(".modal h2").innerText()) === "Log these as one visit");
 const lines = await page.locator(".modal [data-item-title]").evaluateAll((els) => els.map((el) => el.value));
@@ -104,6 +105,7 @@ await page.waitForTimeout(700);
 const one = await services();
 check("only that job is booked", one.find((s) => s.title === "Wiper blades").committed && !one.find((s) => s.title === "Brake pads").committed);
 await page.click('#open-services .open-service-row:has(.row-title-text:text-is("Wiper blades")) [data-act="done-open"]');
+await page.click('.modal .picker-option:has-text("A new record")');
 await page.waitForSelector(".modal");
 check("alone on its day, Mark done is the job's own sheet", (await page.locator(".modal h2").innerText()) === "Mark service done");
 await page.click('.modal button:text-is("Cancel")');
