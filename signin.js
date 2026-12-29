@@ -1,4 +1,4 @@
-// The family's one shared login. A device is asked once and stays signed in.
+// The family's logins. A device is asked once and stays signed in.
 import {
   initializeAuth,
   browserLocalPersistence,
@@ -52,6 +52,8 @@ export function startSignIn(app) {
 }
 
 export const isSignedIn = () => signedIn;
+export const userId = () => auth?.currentUser?.uid ?? null;
+export const userEmail = () => auth?.currentUser?.email ?? null;
 export const signOutHere = () => signOut(auth);
 
 export function signInProblem(err) {
@@ -82,7 +84,7 @@ export function renderSignIn(page, { beforeSignIn, stillOpen, skip }) {
     <h1>Family Garage</h1>
     <div class="card">
       <form id="sign-in-form" class="stacked-form">
-        <p class="hint">Sign in with the family login. This device will remember it.</p>
+        <p class="hint">Sign in with your family login. This device will remember it.</p>
         <label for="sign-in-email">Email</label>
         <input id="sign-in-email" name="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required />
         <label for="sign-in-password">Password</label>
@@ -121,12 +123,12 @@ export function renderSignIn(page, { beforeSignIn, stillOpen, skip }) {
   find("sign-in-forgot").addEventListener("click", async () => {
     const email = find("sign-in-email").value.trim();
     if (!email) {
-      say("Type the family email first, then tap Forgot password.");
+      say("Type your email first, then tap Forgot password.");
       return;
     }
     try {
       await sendPasswordResetEmail(auth, email);
-      say(`If ${email} is the family login, a link to set a new password is on its way there.`);
+      say(`If ${email} is one of the family's logins, a link to set a new password is on its way there.`);
     } catch (err) {
       say(signInProblem(err));
     }

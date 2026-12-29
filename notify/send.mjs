@@ -9,7 +9,8 @@ import { firebaseConfig } from "../firebase-config.js";
 import { VAPID_PUBLIC_KEY } from "../push-config.js";
 import { historySummary } from "../stats.js";
 import { accessHeaders } from "./access.js";
-import { garageEvents, planForDevice, isDue, localTime } from "./plan.js";
+import { garageEvents, planForDevice, planForApprovals, isDue, localTime } from "./plan.js";
+import { OWNER } from "../family.js";
 
 const ROOT = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
 
@@ -73,6 +74,7 @@ async function loadGarage() {
 const firestore = {
   devices: () => list("devices"),
   garage: loadGarage,
+  submissions: () => list("submissions"),
   remember: (id, { seen, day }) =>
     // Only if it's still there: one turned off a moment ago stays off.
     request(`${ROOT}/devices/${id}?updateMask.fieldPaths=seen&updateMask.fieldPaths=lastCheckedOn&currentDocument.exists=true`, {
@@ -80,7 +82,7 @@ const firestore = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         fields: {
-          lastCheckedOn: { stringValue: day },
+          lastCheckedOn: day ? { stringValue: day } : { nullValue: null },
           seen: { mapValue: { fields: Object.fromEntries(Object.entries(seen).map(([key, on]) => [key, { stringValue: on }])) } },
         },
       }),
@@ -93,6 +95,30 @@ export async function run({ store = firestore, send, at = new Date(), test = fal
   // One address is one device, however many times it was saved.
   const devices = [...new Map((await store.devices()).map((device) => [device.endpoint, device])).values()];
   counts.devices = devices.length;
+
+  // Approvals go out every hour. What was said is remembered on the device
+  // before the daily look below, which keeps it.
+  const owners = test ? [] : devices.filter((device) => device.uid === OWNER);
+  // Rules from before approvals refuse this; the daily ones still go.
+  const submissions = owners.length ? await store.submissions().catch(() => []) : [];
+  for (const device of owners) {
+    const { hour } = localTime(device.timeZone, at);
+    if (hour < 7 || hour >= 22) continue;
+    const { message, seen } = planForApprovals(device, submissions, at);
+    if (!message) continue;
+    try {
+      await send(device, message);
+      device.seen = seen;
+      await store.remember(device.id, { seen, day: device.lastCheckedOn ?? null });
+      counts.sent++;
+    } catch (err) {
+      // A dead address is cleared by the daily look.
+      if (err.statusCode === 404 || err.statusCode === 410) continue;
+      counts.failed++;
+      console.error(`One device failed (${err.statusCode || err.name})`);
+    }
+  }
+
   const waiting = test ? devices : devices.filter((device) => isDue(device, at));
   const garage = waiting.length && !test ? await store.garage() : null;
 

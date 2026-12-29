@@ -3,12 +3,17 @@
 import { readFileSync } from "node:fs";
 import { generateKeyPairSync, createVerify } from "node:crypto";
 import { accessHeaders } from "../../notify/access.js";
+import { OWNER, MEMBERS } from "../../family.js";
 import { check, report } from "../helpers/serve.mjs";
 
 const rules = readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8").replace(/\/\/.*$/gm, "");
 const allows = rules.match(/allow [^;]+;/g);
-check("every rule asks for the family login", allows.length > 20 && allows.every((rule) => /: if (isFamily\(\)( && [^|]*(\([^]*)?)?|false);$/.test(rule)));
-check("the login is one named account, not just anyone signed in", /request\.auth != null && request\.auth\.uid == '[^']+'/.test(rules));
+const outside = rules.replace(/match \/(submissions|devices)\/[^]*?\n    }\n/g, "").match(/allow [^;]+;/g);
+check("every rule asks for a family login", allows.length > 20 && allows.every((rule) => /: if (((isFamily|isOwner|isSender|sentThis)\(\)( && [^]*)?)|false);$/.test(rule)));
+check("only the owner's login changes a record", outside.length > 15 && outside.every((rule) => (/^allow read:/.test(rule) ? /if isFamily\(\);$/ : /: if (isOwner\(\)( && [^|]*(\([^]*)?)?|false);$/).test(rule)));
+const uids = (name) => [...rules.match(new RegExp(`function ${name}\\(\\) \\{[^}]*\\}`))[0].matchAll(/'(\w{28})'/g)].map((m) => m[1]).join();
+check("the app and the rules agree on who's who", uids("isOwner") === OWNER && uids("isFamily") === MEMBERS.join());
+check("only named accounts get in, not just anyone signed in", (rules.match(/request\.auth != null && request\.auth\.uid in \[\s*'\w{28}'(,\s*'\w{28}')*\s*\]/g) || []).length === 2);
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const key = { client_email: "job@example.iam.gserviceaccount.com", private_key_id: "k1", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) };

@@ -2,6 +2,7 @@
 // attention. Nothing here reads or sends anything: see send.mjs for that.
 import { attentionItems, dateAfterDays, setAsideByPart, normalizeJob, partKind } from "../stats.js";
 import { formatISO } from "../format.js";
+import { submissionLine, senderName } from "../submissions.js";
 
 // Something that's gone from the list this long is new if it comes back. Any
 // sooner it's likely the same thing: a mileage estimate wobbling over the
@@ -118,6 +119,27 @@ function compose(events) {
     title: `${lines.length} things for the garage`,
     body: [...shown.map((entry) => entry.line), ...(shown.length < lines.length ? [`and ${lines.length - shown.length} more`] : [])].join("\n"),
     url,
+  };
+}
+
+// What's waiting for the owner's approval, told to their own devices as it
+// comes in rather than once a day. Sending one again makes it news again.
+export function planForApprovals(device, submissions, today = new Date()) {
+  const now = dateAfterDays(0, today);
+  const waiting = submissions.filter((row) => row.status === "waiting");
+  const seen = device.seen || {};
+  const keyOf = (row) => `approve:${row.id}:${row.timesSent || 1}`;
+  const fresh = waiting.filter((row) => !(keyOf(row) in seen));
+  if (!fresh.length) return { seen, message: null };
+  const line = (row) => `${submissionLine(row)} (${row.vehicleName}), from ${senderName(row.byEmail)}`;
+  const shown = fresh.slice(0, MAX_LINES).map(line);
+  return {
+    seen: { ...seen, ...Object.fromEntries(waiting.map((row) => [keyOf(row), now])) },
+    message: {
+      title: fresh.length === 1 ? "Waiting for your approval" : `${fresh.length} waiting for your approval`,
+      body: [...shown, ...(fresh.length > shown.length ? [`and ${fresh.length - shown.length} more`] : [])].join("\n"),
+      url: "./",
+    },
   };
 }
 

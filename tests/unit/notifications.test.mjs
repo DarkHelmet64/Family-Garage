@@ -108,6 +108,22 @@ await ok("sends, remembers; a failure isn't remembered, so it's tried again; a d
   assert.deepEqual(s.log.forgotten, ["gone"]);
   assert.deepEqual(counts, { devices: 3, sent: 1, quiet: 0, removed: 1, failed: 1 });
 });
+await ok("what's waiting for approval goes to the owner alone, once, and in the daytime", async () => {
+  const owner = { id: "o", endpoint: "1", uid: "RgdrVXUcZRRC884Xbms7ixqmzqE2", timeZone: "America/New_York", lastCheckedOn: "2026-12-28", seen: {} };
+  const row = { id: "s1", kind: "fillup", recordId: null, title: "Fill-up", vehicleName: "Odyssey", byEmail: "sam@example.com", status: "waiting", timesSent: 1 };
+  const s = { ...store([owner, { ...owner, id: "m", endpoint: "2", uid: "someone" }]), submissions: async () => [row, { ...row, id: "s2", status: "declined" }] };
+  const sent = [];
+  const go = (when = at) => run({ store: s, at: when, send: async (device, message) => sent.push([device.id, message.title, message.body]) });
+  await go(new Date("2026-12-28T06:07:00Z"));
+  assert.equal(sent.length, 0);
+  await go();
+  await go();
+  assert.deepEqual(sent, [["o", "Waiting for your approval", "New fill-up (Odyssey), from sam"]]);
+  assert.deepEqual(s.log.remembered[0][1].day, "2026-12-28");
+  row.timesSent = 2;
+  await go();
+  assert.equal(sent.length, 2);
+});
 await ok("a test goes to everyone and changes nothing", async () => {
   const s = store([{ id: "a", endpoint: "1", timeZone: "America/New_York", lastCheckedOn: "2026-12-28" }]);
   const sent = [];
