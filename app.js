@@ -1433,6 +1433,42 @@ function mountComingUp(vehiclesPromise) {
     renderComingUp(state);
     renderOpenServices(state);
   };
+  // That waits for the server to confirm each step, which on a weak signal is
+  // a while and on a dead one never. A change made here shows up in a live
+  // query straight away, so the plans follow one of those as well.
+  const followPlans = () => {
+    const plansOf = (services) => services.filter((service) => service.status !== "done");
+    const signature = (services) =>
+      JSON.stringify(
+        plansOf(services)
+          .map((s) => [s.id, s.title, !!s.committed, s.dueOn || null, s.dueOdometerMiles ?? null, s.shop || null, s.partsFrom || null, s.partsNeeded || []])
+          .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+      );
+    let first = true;
+    onSnapshot(
+      bookedServices(),
+      (snap) => {
+        // The first can be an incomplete local copy, from before the server
+        // has answered; the page already has what was just read.
+        const early = first && snap.metadata?.fromCache;
+        first = false;
+        if (early) return;
+        const booked = withVehicle(snap);
+        let changed = false;
+        for (const vehicle of state.vehicles) {
+          const mine = booked.filter((service) => service.vehicleId === vehicle.id);
+          if (signature(mine) === signature(vehicle.services || [])) continue;
+          vehicle.services = [...(vehicle.services || []).filter((service) => service.status === "done"), ...mine];
+          changed = true;
+        }
+        if (!changed) return;
+        renderComingUp(state);
+        renderOpenServices(state);
+      },
+      // Without it, the read after each change still does the job.
+      (err) => console.info("Not following the plans live", err.message)
+    );
+  };
   const garageActions = new Set(["garage-service", "garage-fillup", "open-service", "schedule-open", "done-open", "plan-due", "schedule-day", "already-done", "add-rules"]);
 
   $app.addEventListener("click", (event) => {
@@ -1467,6 +1503,7 @@ function mountComingUp(vehiclesPromise) {
       Object.assign(state, loaded, { loaded: true });
       renderComingUp(state);
       renderOpenServices(state);
+      if (state.page.isConnected) followPlans();
       // The one-time move to counting what's physically on the shelf, if this
       // garage hasn't made it yet. It runs after the screen is drawn rather
       // than before: it's a server read on every visit (and a transaction per
@@ -1787,11 +1824,13 @@ async function loadGarageFromSummaries(vehicleDocs) {
 // Every job still booked, across the garage, each with its vehicle's id. The
 // same collection-group index the Parts page uses; without it, every service
 // is read and the finished ones dropped, which is what this always did.
+const bookedServices = () => query(collectionGroup(db, "services"), where("status", "==", "scheduled"));
+const withVehicle = (snap) =>
+  snap.docs.map((d) => ({ id: d.id, vehicleId: d.ref.path.split("/")[1], ...d.data() })).filter((s) => s.status !== "done");
+
 async function getBookedServices() {
-  const withVehicle = (snap) =>
-    snap.docs.map((d) => ({ id: d.id, vehicleId: d.ref.path.split("/")[1], ...d.data() })).filter((s) => s.status !== "done");
   try {
-    return withVehicle(await getDocs(query(collectionGroup(db, "services"), where("status", "==", "scheduled"))));
+    return withVehicle(await getDocs(bookedServices()));
   } catch (err) {
     if (err?.code !== "failed-precondition") throw err;
     console.info("No collection-group index on services.status yet -- reading every service instead.", err.message);
@@ -2356,12 +2395,18 @@ async function openScheduleDaySheet(ws, preselect = []) {
 
     const jobs = plans.filter((service) => picked.has(service.id));
     await ensurePhysicalStock();
-    for (const service of jobs) {
-      const before = takenFor(service);
-      const update = { committed: true, dueOn: on, reserved: false };
-      await updateDoc(doc(db, "vehicles", ws.id, "services", service.id), update);
-      await applyPartUsage(before, takenFor({ ...service, ...update }), { vehicleId: ws.id, title: service.title });
-    }
+    // Each job and then its parts, in that order, but none waiting for the
+    // server to confirm the one before.
+    await Promise.all(
+      jobs.flatMap((service) => {
+        const before = takenFor(service);
+        const update = { committed: true, dueOn: on, reserved: false };
+        return [
+          updateDoc(doc(db, "vehicles", ws.id, "services", service.id), update),
+          applyPartUsage(before, takenFor({ ...service, ...update }), { vehicleId: ws.id, title: service.title }),
+        ];
+      })
+    );
     await recomputeSummary(ws.id);
     showToast(
       jobs.length > 1
@@ -6140,7 +6185,9 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
   // after any folded-in jobs have handed back what they had set aside.
   // Parts the shop supplied are on the record but never on the shelf.
   const usedFromShelf = payload.partsFrom === "shop" ? [] : partsUsed;
-  await applyPartUsage(partsBefore, usedFromShelf, { quiet: true });
+  // Not waited for yet: writes are sent in the order they're made, and the
+  // page behind can show the job done without the server confirming each part.
+  const shelfMoved = applyPartUsage(partsBefore, usedFromShelf, { quiet: true });
 
   const services = collection(db, "vehicles", state.id, "services");
   let serviceId;
@@ -6153,6 +6200,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     // rather than after saving and reopening it.
     serviceId = (await addDoc(services, { ...payload, createdAt: serverTimestamp() })).id;
   }
+  await shelfMoved;
 
   const photoSaveError = await saveServicePhotos(state.id, serviceId, values.photos, {
     hadCount: existingPhotos.length,
@@ -6722,17 +6770,25 @@ async function applyPartUsage(before, after, job = {}) {
   for (const used of before) deltas.set(used.partId, (deltas.get(used.partId) || 0) + Number(used.quantity || 0));
   for (const used of after) deltas.set(used.partId, (deltas.get(used.partId) || 0) - Number(used.quantity || 0));
 
-  for (const [partId, delta] of deltas) {
-    if (!partId || !delta) continue;
-    try {
-      await updateDoc(doc(db, "parts", partId), { quantity: increment(delta), updatedAt: serverTimestamp() });
-    } catch (err) {
-      // A part deleted from the list since is the usual reason; the record
-      // still says what it used.
-      console.warn("Couldn't adjust the shelf for a part", partId, err);
-      continue;
-    }
-    if (job.quiet) continue;
+  // Every part's change is handed over before any is waited for, so what a
+  // caller writes next is queued behind all of them, whatever the signal.
+  const moves = [...deltas]
+    .filter(([partId, delta]) => partId && delta)
+    .map(([partId, delta]) => ({
+      partId,
+      delta,
+      moved: updateDoc(doc(db, "parts", partId), { quantity: increment(delta), updatedAt: serverTimestamp() }).then(
+        () => true,
+        (err) => {
+          // A part deleted from the list since is the usual reason; the record
+          // still says what it used.
+          console.warn("Couldn't adjust the shelf for a part", partId, err);
+          return false;
+        }
+      ),
+    }));
+  for (const { partId, delta, moved } of moves) {
+    if (!(await moved) || job.quiet) continue;
     // The log is a nicety on top of the shelf move, never a reason for the
     // job's own save to fail.
     await logStock(

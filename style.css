@@ -674,10 +674,23 @@ textarea { resize: vertical; }
 
 /* Modal ------------------------------------------------------------------ */
 
+body.sheet-open {
+  position: fixed;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+}
+
+/* As tall as what shows above the keyboard (see fitSheet in ui.js), with the
+   shadow carrying the shade over the rest. */
 .overlay {
   position: fixed;
-  inset: 0;
+  left: 0;
+  right: 0;
+  top: var(--view-top, 0px);
+  height: var(--view-height, 100%);
   background: rgba(10, 14, 19, 0.55);
+  box-shadow: 0 0 0 100vmax rgba(10, 14, 19, 0.55);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -688,8 +701,11 @@ textarea { resize: vertical; }
   background: var(--card);
   width: 100%;
   max-width: 520px;
-  max-height: 92vh;
+  max-height: 92%;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Keeps a field scrolled to clear of the buttons pinned at the bottom. */
+  scroll-padding: 16px 0 90px;
   border-radius: 18px 18px 0 0;
   padding: 20px;
   animation: slideup 0.15s ease-out;
@@ -697,7 +713,7 @@ textarea { resize: vertical; }
 
 @media (min-width: 560px) {
   .overlay { align-items: center; }
-  .modal { border-radius: var(--radius); max-height: 88vh; }
+  .modal { border-radius: var(--radius); max-height: 92%; }
 }
 
 /* ---------------------------------------------------------------------------
@@ -752,11 +768,13 @@ textarea { resize: vertical; }
 .modal-actions {
   display: flex;
   gap: 10px;
-  margin-top: 18px;
+  margin: 18px -20px -12px;
   position: sticky;
-  bottom: 0;
+  /* Down over the sheet's own padding, or the fields show underneath. */
+  bottom: -20px;
+  z-index: 1;
   background: var(--card);
-  padding-top: 10px;
+  padding: 10px 20px 12px;
 }
 
 .modal-actions button { flex: 1; }
@@ -812,6 +830,8 @@ textarea { resize: vertical; }
   font-size: 0.9rem;
   z-index: 100;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+  /* Never in the way of a button it happens to land on. */
+  pointer-events: none;
 }
 
 /* Import ------------------------------------------------------------------ */
@@ -1592,7 +1612,7 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
 .due-badge { display: block; font-size: 0.8rem; font-weight: 600; margin-top: 6px; min-height: 1.2em; color: var(--green); }
 .due-badge.overdue { color: var(--red); }
 .due-badge.soon { color: var(--amber); }
-.toast-action { background: none; color: inherit; text-decoration: underline; padding: 4px 4px 4px 14px; }
+.toast-action { pointer-events: auto; background: none; color: inherit; text-decoration: underline; padding: 4px 4px 4px 14px; }
 .toast-action:active { background: none; }
 
 /* Approvals -------------------------------------------------------------- */
