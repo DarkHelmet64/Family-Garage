@@ -3,7 +3,10 @@ import {
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
-  persistentMultipleTabManager,
+  persistentSingleTabManager,
+  disableNetwork,
+  enableNetwork,
+  getDocFromServer,
   collection,
   collectionGroup,
   doc,
@@ -93,16 +96,22 @@ const app = initializeApp(firebaseConfig);
 
 // Cached locally so the app can still read what it already has -- and queue
 // up writes -- with no signal, which is the usual case standing next to a
-// car. Multiple tabs share one cache rather than fighting over it; a browser
-// that can't do IndexedDB at all (private browsing, very old Safari) just
-// gets memory-only, the same as before this existed.
-const SKIP_LOCAL_COPY = "skipLocalCopy"; // see recoverIfStuck
+// car. One tab at a time holds that copy; another opened alongside it works
+// straight from the server. They used to share it, but then only one of them
+// talks to the server, and when that one had been killed or frozen without
+// letting go -- what an iPhone or iPad does to an app put away -- the next to
+// open sat waiting on it. A browser that can't do IndexedDB at all (very old
+// Safari) just gets memory-only.
+//
+// Started again after getting stuck (see keepConnected), it goes without the
+// local copy and asks for updates in plain requests rather than one held open.
+const SKIP_LOCAL_COPY = "skipLocalCopy";
 let db;
 try {
   db = sessionFlag(SKIP_LOCAL_COPY)
-    ? getFirestore(app)
+    ? initializeFirestore(app, { experimentalForceLongPolling: true })
     : initializeFirestore(app, {
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+        localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() }),
       });
 } catch (err) {
   console.warn("Offline persistence isn't available here -- falling back to memory-only.", err);
@@ -161,8 +170,6 @@ const startedAt = Date.now();
 
 // What the page on screen is listening to, stopped when it's left.
 const pageListeners = new Set();
-// Whether the database has answered anything since this page was opened.
-let databaseAnswered = false;
 
 function onSnapshot(ref, onNext, onError) {
   let live = true;
@@ -170,12 +177,10 @@ function onSnapshot(ref, onNext, onError) {
     ref,
     (snap) => {
       if (!live) return;
-      databaseAnswered = true;
       onNext(snap);
     },
     (err) => {
       if (!live) return;
-      databaseAnswered = true;
       if (onError) onError(err);
       else console.error("A live read failed", err);
     }
@@ -189,10 +194,14 @@ function onSnapshot(ref, onNext, onError) {
   return stop;
 }
 
+// While the connection is being restarted a read is answered from the local
+// copy, which is what lets a stuck page draw. Nothing found there may only
+// mean it was never copied, so that's asked again once reconnected.
 async function getDocs(ref) {
   const snap = await readDocs(ref);
-  databaseAnswered = true;
-  return snap;
+  if (!restarting || !snap.empty || !snap.metadata?.fromCache) return snap;
+  await restarting;
+  return readDocs(ref);
 }
 
 const appFolder = (pathname) => pathname.replace(/index\.html$/, "");
@@ -216,11 +225,11 @@ function showPage() {
   const fresh = $app.cloneNode(false);
   $app.replaceWith(fresh);
   $app = fresh;
-  databaseAnswered = false;
   shopsElsewhere = null; // worked out for one vehicle's page
   readAddress();
   route();
-  recoverIfStuck(fresh);
+  offerReloadIfStuck(fresh);
+  keepConnected();
 }
 
 document.addEventListener("click", (event) => {
@@ -4949,29 +4958,82 @@ const asList = (value) => (Array.isArray(value) ? value : []);
 
 // What to say when an action fails. A refusal from the database is worth
 // naming, because it has a specific cause and a specific fix.
-// A page still on "Loading…" long after it should have drawn. If the
-// database hasn't answered at all, yet answers when asked directly, it's this
-// device's local copy that has stalled (Safari's can), so the app starts once
-// more without it, until it's next closed. Anything saved offline stays in
-// the local copy and is sent the next time the app opens normally. Otherwise
-// it says so and offers a reload, since a home-screen app has no reload
-// button of its own.
-const RECOVER_AFTER_MS = 8000;
-const STUCK_AFTER_MS = 15000;
-const DIRECT_READ_MS = 5000;
+// ---------------------------------------------------------------------------
+// Keeping the connection alive
+//
+// The SDK holds one connection open and trusts it. On an iPhone or iPad it can
+// die silently, above all while the app is put away, and then what's in the
+// local copy draws while anything that needs the server waits: vehicles, but
+// no "Needs attention". So on every page, and on coming back to the app, the
+// server is asked for something small. No answer, though it can be reached
+// directly, and the connection is restarted; still none, and the app starts
+// once more in the plainer way described where `db` is set up. Anything saved
+// offline stays in the local copy, and is sent when the app next opens
+// normally.
+// ---------------------------------------------------------------------------
 
-function recoverIfStuck(page) {
-  const waiting = () => (page.isConnected ? [...page.querySelectorAll(".loading")].filter((el) => el.offsetParent) : []);
-  setTimeout(async () => {
-    if (!waiting().length || databaseAnswered || sessionFlag(SKIP_LOCAL_COPY)) return;
-    if (!(await databaseReachable())) return;
-    // Checked again: it may have answered meanwhile, and a sheet someone is
-    // filling in isn't worth losing.
-    if (!waiting().length || databaseAnswered || document.querySelector(".overlay")) return;
-    if (setSessionFlag(SKIP_LOCAL_COPY)) location.reload();
-  }, RECOVER_AFTER_MS);
+const ANSWER_WITHIN_MS = 3000;
+const STUCK_AFTER_MS = 15000;
+let checking = null;
+let restarting = null;
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Any answer will do, so it asks for a record that doesn't exist. Offline
+// this fails at once, which isn't an answer.
+function serverAnswers() {
+  return Promise.race([
+    getDocFromServer(doc(db, "vehicles", "connection-check")).then(() => true, () => false),
+    wait(ANSWER_WITHIN_MS).then(() => false),
+  ]);
+}
+
+function restartConnection() {
+  if (!restarting) {
+    // Raced, so a restart that itself hangs can't hold up what waits on it.
+    restarting = Promise.race([disableNetwork(db).then(() => enableNetwork(db)), wait(ANSWER_WITHIN_MS)])
+      .catch((err) => console.warn("Couldn't restart the connection", err))
+      .finally(() => {
+        restarting = null;
+      });
+  }
+  return restarting;
+}
+
+function keepConnected() {
+  if (!checking) {
+    checking = checkConnection()
+      .catch((err) => console.warn("Couldn't check the connection", err))
+      .finally(() => {
+        checking = null;
+      });
+  }
+  return checking;
+}
+
+async function checkConnection() {
+  if (await serverAnswers()) return;
+  if (document.hidden || !(await databaseReachable())) return;
+  await restartConnection();
+  if (await serverAnswers()) return;
+  if (document.hidden || sessionFlag(SKIP_LOCAL_COPY) || !(await databaseReachable())) return;
+  // A sheet someone is filling in isn't worth losing; the next page or the
+  // next return to the app checks again.
+  if (document.querySelector(".overlay") || isNewVehiclePage) return;
+  if (setSessionFlag(SKIP_LOCAL_COPY)) location.reload();
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) keepConnected();
+});
+
+// Whatever the reason, a page still on "Loading…" long after it should have
+// drawn says so and offers a reload, since a home-screen app has no reload
+// button of its own.
+function offerReloadIfStuck(page) {
   setTimeout(() => {
-    for (const el of waiting()) {
+    if (!page.isConnected) return;
+    for (const el of [...page.querySelectorAll(".loading")].filter((candidate) => candidate.offsetParent)) {
       const holder = el.parentElement;
       holder.innerHTML = `<p class="empty">This is taking longer than it should.<br />
       <span class="hint">Check your connection. If it keeps happening, close the app fully and open it again.</span></p>
@@ -4980,6 +5042,8 @@ function recoverIfStuck(page) {
     }
   }, STUCK_AFTER_MS);
 }
+
+const DIRECT_READ_MS = 5000;
 
 async function databaseReachable() {
   const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/vehicles?pageSize=1&key=${firebaseConfig.apiKey}`;

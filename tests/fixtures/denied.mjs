@@ -99,7 +99,7 @@ export const initializeApp = () => ({});
 export const getFirestore = () => ({});
 export const initializeFirestore = () => ({});
 export const persistentLocalCache = (opts) => opts;
-export const persistentMultipleTabManager = () => ({});
+export const persistentSingleTabManager = () => ({});
 export const collection = (_db, ...s) => ({ kind: "collection", path: s.join("/") });
 export const collectionGroup = (_db, name) => ({ kind: "collectionGroup", name });
 export const doc = (_db, ...s) => ({ kind: "doc", path: s.slice(0, -1).join("/"), id: s[s.length - 1] });
@@ -174,4 +174,15 @@ export const runTransaction = async (_db, fn) => {
   });
   for (const write of writes) await write();
   return result;
+};
+
+// The connection check (see keepConnected in app.js). Answers unless a test
+// has the server go silent; restarting it is counted.
+export const getDocFromServer = () =>
+  typeof window !== "undefined" && (window.__neverAnswer || window.__serverSilent) ? new Promise(() => {}) : Promise.resolve({ exists: () => false });
+export const disableNetwork = async () => {
+  window.__restarts = (window.__restarts || 0) + 1;
+};
+export const enableNetwork = async () => {
+  window.__serverSilent = false;
 };
