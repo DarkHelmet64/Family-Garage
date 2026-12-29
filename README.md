@@ -1083,6 +1083,14 @@ server plus the browser plus that routing) every e2e test starts from.
 `tests/run.mjs` is what `npm test` actually runs — it finds every test file
 and prints one pass/fail summary rather than one per file.
 
+Among them, `pages-load.mjs` opens every page (including with the connection
+dead), `speed.mjs` times them over a slow connection with years of records,
+and `fuel-accuracy.test.mjs` checks the fuel figures against hand-worked ones.
+
+`npm run check-data` reads your real garage, without changing anything, and
+lists records that look wrong: a mileage that doesn't belong to its date, an
+impossible price, a duplicate, a figure that's out of step.
+
 A GitHub Actions workflow (`.github/workflows/test.yml`) runs the whole suite
 on every push and pull request.
 

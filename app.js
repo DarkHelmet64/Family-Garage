@@ -90,6 +90,8 @@ import {
   lastDoneByJob,
   milesPerDay,
   STATS_VERSION,
+  mileageDoubt,
+  priceDoubt,
 } from "./stats.js";
 
 const app = initializeApp(firebaseConfig);
@@ -5096,6 +5098,30 @@ function currentOdometer(vehicle, fillups, services) {
   return readings.length ? Math.max(...readings) : null;
 }
 
+// For a form's validate: the first Save shows the doubt in place, and the same
+// thing saved again goes through -- odd isn't always wrong.
+function secondLook() {
+  let shown = null;
+  return (doubt) => {
+    if (!doubt || doubt === shown) return null;
+    shown = doubt;
+    return `${doubt} Fix it, or save again to keep it.`;
+  };
+}
+
+function mileageQuestion(on, miles, fillups) {
+  const doubt = mileageDoubt(on, miles, fillups);
+  if (!doubt) return null;
+  const { low, high } = doubt;
+  const range =
+    low !== null && high !== null
+      ? `between ${formatMiles(low)} and ${formatMiles(high)}`
+      : low !== null
+        ? `at least ${formatMiles(low)}`
+        : `no more than ${formatMiles(high)}`;
+  return `Your fill-ups put the odometer ${range} on ${formatISO(on, { withYear: "auto" })}, not ${formatMiles(miles)}.`;
+}
+
 async function openFillupForm(state, existing) {
   const odometerMiles = currentOdometer(state.vehicle, state.fillups, state.services);
   // Only fill-ups that produce an MPG reading can be counted or not, so the
@@ -5113,7 +5139,7 @@ async function openFillupForm(state, existing) {
       }
     : { odometer: "", gallons: "", total: "", fullTank: true, filledOn: todayISO(), station: "" };
 
-  const values = await openFillupFormWith(draft, odometerMiles, !!existing, hasReading ? reading : null);
+  const values = await openFillupFormWith(draft, odometerMiles, !!existing, hasReading ? reading : null, state.fillups.filter((f) => f.id !== existing?.id));
   if (!values) return;
   if (values.__destructive) {
     await deleteFillup(state, existing.id);
@@ -5159,7 +5185,10 @@ function wouldAutoExclude(state, id) {
 
 // Split out so a rejected odometer sanity-check can reopen the sheet with what
 // was already typed instead of making someone enter it all again.
-async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null) {
+async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null, others = []) {
+  const ask = secondLook();
+  // One from before the latest fill-up is judged by the ones around it.
+  const isOlder = (on) => others.some((f) => f.filledOn > on);
   const values = await openFormModal({
     title: isEdit ? "Edit fill-up" : "Log fill-up",
     fields: [
@@ -5233,21 +5262,28 @@ async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null) 
       if (!v.gallons || !Number.isFinite(gallons) || gallons <= 0) return "Enter how many gallons you put in.";
       if (v.total && Number.isNaN(dollarsToCents(v.total))) return "That total doesn't look like an amount.";
       if (!v.filledOn) return "Pick the date you filled up.";
-      return null;
+      const price = priceDoubt(gallons, v.total ? dollarsToCents(v.total) : 0);
+      return ask(
+        price
+          ? `That works out to ${formatPricePerGallon(price)} a gallon.`
+          : (isEdit || isOlder(v.filledOn)) && (v.filledOn !== draft.filledOn || String(v.odometer) !== String(draft.odometer))
+            ? mileageQuestion(v.filledOn, Math.round(odo), others)
+            : null
+      );
     },
   });
   if (!values || values.__destructive) return values;
 
   // Typos here quietly wreck every MPG figure after them, so a reading that
   // goes backwards gets a second look rather than a silent save.
-  if (!isEdit && odometerMiles !== null && Number(values.odometer) < odometerMiles) {
+  if (!isEdit && !isOlder(values.filledOn) && odometerMiles !== null && Number(values.odometer) < odometerMiles) {
     const ok = await openConfirmModal({
       title: "Odometer went backwards",
       message: `You entered ${formatMiles(Number(values.odometer))}, which is below the highest reading on record (${formatMiles(odometerMiles)}). Save it anyway?`,
       confirmLabel: "Save anyway",
     });
     if (!ok) {
-      return openFillupFormWith({ ...values, fullTank: values.fullTank }, odometerMiles, isEdit, reading);
+      return openFillupFormWith({ ...values, fullTank: values.fullTank }, odometerMiles, isEdit, reading, others);
     }
   }
   return values;
@@ -5531,6 +5567,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         ? "shop"
         : "shelf"
       : existing?.partsFrom;
+  const ask = secondLook();
   const values = await openFormModal({
     title: attaching
       ? "Add to this visit"
@@ -5593,7 +5630,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
           existing?.odometerMiles != null
             ? String(existing.odometerMiles)
             : // An old visit with no mileage wasn't at today's.
-              odometerMiles !== null && !attaching
+              odometerMiles !== null && !attaching && !isEditingDone
               ? String(odometerMiles)
               : "",
       },
@@ -5705,7 +5742,10 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         return "One of those costs doesn't look like an amount.";
       }
       if (v.laborCost && Number.isNaN(dollarsToCents(v.laborCost))) return "That labor cost doesn't look like an amount.";
-      return null;
+      // Only what's being entered now is questioned, not what was already saved.
+      const odo = v.odometer ? Math.round(Number(v.odometer)) : null;
+      const untouched = existing && v.servicedOn === existing.servicedOn && odo === (existing.odometerMiles ?? null);
+      return ask(odo === null || untouched ? null : mileageQuestion(v.servicedOn, odo, state.fillups));
     },
   });
   if (!values) return;
@@ -5857,7 +5897,12 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
       await scheduleNext(record.title, record.repeatMiles, record.repeatMonths, record.shop);
     }
     showToast(`Added to your ${formatISO(values.servicedOn, { withYear: "auto" })} visit`);
-  } else if (repeatMiles || repeatMonths) {
+  } else if (
+    (repeatMiles || repeatMonths) &&
+    // Correcting a finished record isn't doing the job again: its next one was
+    // scheduled when it was first saved, unless the interval is what changed.
+    !(isEditingDone && repeatMiles === (existing.repeatMiles ?? null) && repeatMonths === (existing.repeatMonths ?? null))
+  ) {
     await scheduleNext(payload.title, repeatMiles, repeatMonths, values.shop);
     showToast("Logged — next one scheduled");
   } else if (combining) {

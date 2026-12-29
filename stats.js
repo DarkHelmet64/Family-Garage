@@ -167,20 +167,23 @@ export function computeFuelStats(fillups) {
   const entries = sortFillupsAscending(fillups).map((f) => ({
     ...f,
     mpg: null,
-    pricePerGallonCents: f.gallons > 0 ? f.totalCents / f.gallons : null,
+    pricePerGallonCents: f.gallons > 0 && f.totalCents > 0 ? f.totalCents / f.gallons : null,
   }));
 
   let baseline = null; // last full-tank entry
   let gallonsSince = 0;
   let costSince = 0;
+  let costKnown = true;
   let trackedMiles = 0;
   let trackedGallons = 0;
   let trackedCostCents = 0;
+  let pricedMiles = 0;
 
   for (const entry of entries) {
     if (baseline) {
       gallonsSince += entry.gallons;
-      costSince += entry.totalCents;
+      costSince += entry.totalCents || 0;
+      if (!(entry.totalCents > 0)) costKnown = false;
     }
     if (!entry.fullTank) continue;
 
@@ -191,12 +194,13 @@ export function computeFuelStats(fillups) {
         // Kept on the entry so that a reading dropped as an outlier takes its
         // miles, gallons and cost out of the totals with it -- otherwise the
         // average would still be quietly carrying the bad data.
-        entry.segment = { miles, gallons: gallonsSince, costCents: costSince };
+        entry.segment = { miles, gallons: gallonsSince, costCents: costKnown ? costSince : null };
       }
     }
     baseline = entry;
     gallonsSince = 0;
     costSince = 0;
+    costKnown = true;
   }
 
   flagOutliers(entries);
@@ -206,10 +210,16 @@ export function computeFuelStats(fillups) {
   for (const entry of counted) {
     trackedMiles += entry.segment.miles;
     trackedGallons += entry.segment.gallons;
-    trackedCostCents += entry.segment.costCents;
+    // A fill-up saved without its cost would read as free fuel, so a stretch
+    // with one in it is left out of the cost per mile.
+    if (entry.segment.costCents !== null) {
+      trackedCostCents += entry.segment.costCents;
+      pricedMiles += entry.segment.miles;
+    }
   }
   const totalGallons = entries.reduce((sum, e) => sum + e.gallons, 0);
-  const totalCostCents = entries.reduce((sum, e) => sum + e.totalCents, 0);
+  const totalCostCents = entries.reduce((sum, e) => sum + (e.totalCents || 0), 0);
+  const pricedGallons = entries.reduce((sum, e) => sum + (e.totalCents > 0 ? e.gallons : 0), 0);
 
   return {
     entries,
@@ -229,8 +239,8 @@ export function computeFuelStats(fillups) {
       trackedCostCents,
       // Only fuel inside a measured stretch has miles to divide by, so cost per
       // mile ignores fill-ups that aren't part of one yet.
-      costPerMileCents: trackedMiles > 0 ? trackedCostCents / trackedMiles : null,
-      avgPriceCents: totalGallons > 0 ? totalCostCents / totalGallons : null,
+      costPerMileCents: pricedMiles > 0 ? trackedCostCents / pricedMiles : null,
+      avgPriceCents: pricedGallons > 0 ? totalCostCents / pricedGallons : null,
       // Totals are what was actually spent and pumped, so they count every
       // fill-up. Only the rates above -- the ones an outlier would distort --
       // leave anything out.
@@ -1175,3 +1185,34 @@ export function inferPartJobs(records, usualParts = () => []) {
 }
 
 const asArray = (value) => (Array.isArray(value) ? value : []);
+
+// ---------------------------------------------------------------------------
+// Second looks
+//
+// Slips that quietly spoil the figures worked out from them, caught as
+// they're typed: a mileage that can't belong to its date (most often today's,
+// left on a visit from a year ago), and a total with its decimal point gone.
+// Each returns what's odd, to ask about, never to refuse.
+// ---------------------------------------------------------------------------
+
+const MILEAGE_SLACK = 50;
+
+// The fill-ups either side of a date, and whether a mileage falls outside
+// them. Null when it fits, or there's nothing to judge by.
+export function mileageDoubt(on, miles, fillups) {
+  if (!on || miles === null || !Number.isFinite(miles)) return null;
+  const read = (fillups || []).filter((f) => f.filledOn && Number.isFinite(f.odometerMiles));
+  const before = read.filter((f) => f.filledOn < on).map((f) => f.odometerMiles);
+  const after = read.filter((f) => f.filledOn > on).map((f) => f.odometerMiles);
+  const low = before.length ? Math.max(...before) : null;
+  const high = after.length ? Math.min(...after) : null;
+  if (low !== null && high !== null && low > high) return null; // the record itself disagrees
+  const fits = (low === null || miles >= low - MILEAGE_SLACK) && (high === null || miles <= high + MILEAGE_SLACK);
+  return fits ? null : { low, high };
+}
+
+export function priceDoubt(gallons, totalCents) {
+  if (!(gallons > 0) || !(totalCents > 0)) return null;
+  const perGallonCents = totalCents / gallons;
+  return perGallonCents < 50 || perGallonCents > 1200 ? perGallonCents : null;
+}

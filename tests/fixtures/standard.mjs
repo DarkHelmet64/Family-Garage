@@ -237,6 +237,10 @@ export const orderBy = (field, dir = "asc") => ({ type: "orderBy", field, dir })
 export const limit = (n) => ({ type: "limit", n });
 export const getDocs = async (ref) => {
   if (typeof window !== "undefined" && window.__neverAnswer) return new Promise(() => {});
+  // A dead connection: live queries draw from the local copy, but a read that
+  // waits for the server hangs until the connection is restarted.
+  if (typeof window !== "undefined" && window.__serverSilent) await new Promise((resolve) => hungReads.push(resolve));
+  if (typeof window !== "undefined" && window.__latency) await new Promise((resolve) => setTimeout(resolve, window.__latency));
   if (ref.kind === "collectionGroup") {
     count("getDocs", `collectionGroup:${ref.name}`, ref.constraints);
     return groupSnapFor(ref.name, ref.constraints);
@@ -270,16 +274,16 @@ export const onSnapshot = (ref, onNext, onError) => {
   if (ref.kind === "collectionGroup") {
     count("onSnapshot", `collectionGroup:${ref.name}`, ref.constraints);
     listeners.push({ type: "collectionGroup", name: ref.name, constraints: ref.constraints, cb: onNext });
-    setTimeout(() => onNext(groupSnapFor(ref.name, ref.constraints)), 0);
+    setTimeout(() => onNext(groupSnapFor(ref.name, ref.constraints)), window.__latency || 0);
     return stopFrom(next);
   }
   count("onSnapshot", ref.path, ref.constraints);
   if (ref.kind === "doc") {
     listeners.push({ type: "doc", path: ref.path, id: ref.id, cb: onNext });
-    setTimeout(() => onNext(docSnapFor(ref.path, ref.id)), 0);
+    setTimeout(() => onNext(docSnapFor(ref.path, ref.id)), window.__latency || 0);
   } else {
     listeners.push({ type: "collection", path: ref.path, constraints: ref.constraints, cb: onNext });
-    setTimeout(() => onNext(snapFor(ref.path, ref.constraints)), 0);
+    setTimeout(() => onNext(snapFor(ref.path, ref.constraints)), window.__latency || 0);
   }
   return stopFrom(next);
 };
@@ -361,7 +365,9 @@ export const runTransaction = async (_db, fn) => {
 // has the server go silent; restarting it is counted.
 export const getDocFromServer = () =>
   typeof window !== "undefined" && (window.__neverAnswer || window.__serverSilent) ? new Promise(() => {}) : Promise.resolve({ exists: () => false });
+const hungReads = [];
 export const disableNetwork = async () => {
+  hungReads.splice(0).forEach((resolve) => resolve());
   window.__restarts = (window.__restarts || 0) + 1;
 };
 export const enableNetwork = async () => {
