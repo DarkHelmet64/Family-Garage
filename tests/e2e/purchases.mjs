@@ -56,6 +56,7 @@ check(
 );
 await page.click('.purchase-row:has(.row-title-text:text-is("0W-20 oil"))');
 await page.waitForSelector(".modal");
+await page.click("#form-destructive");
 await page.click('.modal button:text-is("Delete")');
 await page.waitForTimeout(300);
 

@@ -57,6 +57,7 @@ import {
   openPhotoViewer,
   openFormModal,
   lockForms,
+  formsAreLocked,
   openQrModal,
   mpgChartSvg,
   usageUnit,
@@ -100,6 +101,7 @@ import {
   lastDoneByJob,
   milesPerDay,
   STATS_VERSION,
+  partLedger,
   mileageDoubt,
   priceDoubt,
 } from "./stats.js";
@@ -3038,6 +3040,7 @@ function renderPartsView() {
       <div class="chip-row" id="parts-vehicles"></div>
       <div class="check-row vendor-filter" id="parts-categories"></div>
     </div>
+    <div id="parts-starts"></div>
     <div id="parts-list"><p class="loading">Loading…</p></div>
   `;
 
@@ -3120,6 +3123,7 @@ function renderPartsView() {
   // Only for each row's line of recent history -- like the two above, the
   // shelf draws without it -- so only the recent stretch of the log is read,
   // not every entry ever made.
+  state.redraw = draw;
   onSnapshot(
     recentStockLog(),
     (snap) => {
@@ -3135,6 +3139,9 @@ function renderPartsView() {
       state.parts.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
 
       draw();
+      checkAllCounts(() => state.parts)
+        .then((checked) => checked && draw())
+        .catch((err) => console.warn("Couldn't check the counts against their history", err));
       // The one-time move to physical counting, if it's still to make -- once
       // the shelf is on screen, never racing the page's own first reads.
       // Any count it changes comes back through this same listener.
@@ -3205,6 +3212,10 @@ function usedValues(parts, key) {
 // categorised reads exactly as it always did, one flat list.
 function drawParts(listEl, state) {
   drawShelfTools(state);
+  const unstarted = state.parts.filter((part) => checkFor(part)?.noStart).length;
+  document.getElementById("parts-starts").innerHTML = unstarted
+    ? `<button class="secondary small starts-btn" data-act="starting-amounts">${unstarted} item${unstarted === 1 ? " has" : "s have"} no starting amount. Add ${unstarted === 1 ? "it" : "them"}</button>`
+    : "";
   // Running low counts what booked jobs have set aside, so it's worked out
   // again whenever either the shelf or the jobs change.
   const low = state.parts.filter((part) => isLowStock(part, state.reserved));
@@ -3398,6 +3409,11 @@ function partRowHtml(part, vehicles = [], reservedByPartId = new Map(), recent =
         <span class="part-qty ${negative ? "negative" : low ? "low" : ""}">${escapeHtml(formatQuantity(part))}</span>
         ${reservedLineHtml(part, reserved, committed)}
         ${negative ? `<span class="row-meta">below zero — worth a recount</span>` : ""}
+        ${
+          checkFor(part) && !checkFor(part).noStart
+            ? `<button class="ghost small count-flag" data-act="check-part" data-id="${part.id}">Doesn't add up: history says ${checkFor(part).total}</button>`
+            : ""
+        }
         <div class="row-actions">
           <button class="ghost use-btn" data-act="use-part" data-id="${part.id}" title="Log what you used">Use</button>
           <button class="ghost use-btn" data-act="log-purchase" data-id="${part.id}" title="Log a purchase">Bought</button>
@@ -3481,6 +3497,12 @@ function handlePartsAction(action, id, state) {
       const short = Number(document.querySelector(`[data-act="buy-short"][data-id="${CSS.escape(id)}"]`)?.dataset.short) || null;
       return part ? openPurchaseForm(part, state, { quantity: short }) : null;
     }
+    case "check-part": {
+      const part = state.parts.find((candidate) => candidate.id === id);
+      return part ? openPartHistory(part, state) : null;
+    }
+    case "starting-amounts":
+      return openStartingAmounts(state);
     case "view-purchases":
       goTo("?purchases");
       return null;
@@ -3734,18 +3756,22 @@ async function openUseForm(part, state) {
 
 // Saying what's actually on the shelf, rather than typing over the stored
 // figure: the difference goes in the log, so a count that drifted stays
-// visible as a recount instead of quietly disappearing. Parts set aside for
-// scheduled jobs are still physically there, so they're counted too -- the
-// question is what's on the shelf, not what's free.
+// visible as a recount instead of quietly disappearing.
+//
+// It also settles a history that doesn't come to the count (see partLedger),
+// so afterwards the two agree. When what's there is what the history says,
+// only the count was wrong, and nothing needs adding to the history.
 async function openRecountForm(part, state) {
-  const reserved = (state.reserved && state.reserved.get(part.id)) || 0;
   const unit = part.unit || "each";
+  const amount = (n) => `${roundQty(n)} ${unitText(n, unit)}`;
+  const ledger = await whileOpening(readPartLedger(part));
+  const gap = ledger ? ledger.gap : 0;
   const current = physicalQuantity(part, state);
   const values = await openFormModal({
     title: `Recount ${part.name}`,
-    hint: `The app thinks ${roundQty(current)} ${unit}${
-      reserved ? `, including ${roundQty(reserved)} ${unit} set aside for scheduled jobs` : ""
-    }.`,
+    hint: gap
+      ? `The count says ${amount(current)}, but the history comes to ${amount(ledger.total)}. Go by what's really there and both will match.`
+      : `The app thinks ${amount(current)}.`,
     fields: [
       {
         name: "counted",
@@ -3754,23 +3780,39 @@ async function openRecountForm(part, state) {
         step: "0.01",
         min: 0,
         inputmode: "decimal",
-        value: String(roundQty(current)),
+        // Left for them to look when the app's own figures disagree.
+        value: gap && !ledger.noStart ? "" : String(roundQty(current)),
       },
       { name: "notes", label: "Notes (optional)", type: "text", placeholder: "Found a spare in the van" },
     ],
     submitLabel: "Save count",
     validate: (v) => (v.counted !== "" && Number(v.counted) >= 0 ? null : "How many are there?"),
   });
-  if (!values) return;
+  if (!values) return false;
 
   const counted = Number(values.counted);
   const change = roundQty(counted - current);
-  if (!change) {
+  if (!change && !gap) {
     showToast("Count matches");
-    return;
+    return true;
   }
-  await moveStock(part, change, { kind: "recount", countedTo: counted, notes: values.notes || null });
-  showToast("Count updated");
+  if (change) await updateDoc(doc(db, "parts", part.id), { quantity: increment(change), updatedAt: serverTimestamp() });
+  // What was there before anything was logged is its own entry, so a recount
+  // on top of it still says only what the recount found.
+  if (ledger?.noStart) await logStartingAmount(part, ledger);
+  const unexplained = ledger?.noStart || !ledger ? change : roundQty(counted - ledger.total);
+  if (unexplained) await logStock(part, { kind: "recount", change: unexplained, countedTo: counted, notes: values.notes || null });
+  countChecks.delete(part.id);
+  showToast(change ? "Count updated" : "Count and history match now");
+  return true;
+}
+
+// Dated from the first thing known to have happened to it, so the running
+// total makes sense from there on.
+function logStartingAmount(part, ledger) {
+  const first = ledger.rows.map((row) => row.on).filter(Boolean).sort()[0];
+  const today = todayISO();
+  return logStock(part, { kind: "start", change: ledger.gap, on: first && first < today ? first : today });
 }
 
 const roundQty = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -3864,100 +3906,224 @@ function fillPartTemplate(overlay, part) {
 // someone's standing here reading it, so there's no reason to hold either
 // list in memory before it's actually asked for.
 async function openPartHistory(part, state) {
-  const [purchasesSnap, servicesSnap] = await Promise.all([
-    getDocs(query(collection(db, "purchases"), where("partId", "==", part.id))),
-    getDocs(collectionGroup(db, "services")),
-  ]);
-
-  const entries = purchasesSnap.docs
-    .map((d) => ({ id: d.id, ...d.data() }))
-    .filter((entry) => entry.partId === part.id)
-    .sort((a, b) => String(b.purchasedOn || "").localeCompare(String(a.purchasedOn || "")));
-  const bought = entries.filter(isPurchase);
-  // Everything else that moved the shelf by hand. Jobs are left to "Used on"
-  // below, which reads them from the service records themselves.
-  const adjusted = entries.filter((entry) => !isPurchase(entry) && entry.kind !== "job");
-
-  // Every job that's used this part (a finished one) or has it set aside (a
-  // booked one), each naming its job and vehicle.
+  const { ledger, services } = await whileOpening(readPartHistory(part));
+  const tool = partKind(part) === "tool";
+  const amount = (n) => `${roundQty(n)} ${unitText(Math.abs(n), part.unit)}`;
   const vehicleName = (id) => state.vehicles.find((vehicle) => vehicle.id === id)?.name || "a vehicle since removed";
-  const usedOn = servicesSnap.docs
-    .map((d) => ({ vehicleId: d.ref.path.split("/")[1], ...d.data() }))
-    .flatMap((service) =>
-      [...consumedBy(service), ...neededBy(service)].filter((used) => used.partId === part.id).map((used) => ({ service, used }))
-    )
-    .sort((a, b) =>
-      String(b.service.servicedOn || b.service.dueOn || "").localeCompare(String(a.service.servicedOn || a.service.dueOn || ""))
-    );
 
-  const boughtRowHtml = (purchase) => {
-    const meta = [purchase.vendor ? `from ${purchase.vendor}` : null, purchase.totalCents ? formatUSD(purchase.totalCents) : null]
-      .filter(Boolean)
-      .join(" · ");
+  // Newest first, like a bank statement: what each did, and what it left.
+  const rowHtml = ({ on, change, leaves, entry, service, used }) => {
+    const purchase = entry && isPurchase(entry);
+    const title = service ? jobForPart(service, used) : stockEntryLabel(entry);
+    const meta = service
+      ? [vehicleName(service.vehicleId), on ? formatISO(on) : null, service.status === "done" ? "used" : "scheduled"]
+      : [on ? formatISO(on) : null, purchase && entry.totalCents ? formatUSD(entry.totalCents) : null, entry.notes];
     return `
-      <div class="row">
+      <div class="row ledger-row">
         <div class="row-main">
-          <span class="row-title-text">${escapeHtml(formatISO(purchase.purchasedOn))}</span>
-          ${meta ? `<span class="row-meta">${escapeHtml(meta)}</span>` : ""}
-        </div>
-        <div class="row-side"><span class="part-qty">${escapeHtml(String(purchase.quantity))} ${escapeHtml(purchase.unit || "each")}</span></div>
-      </div>`;
-  };
-
-  // A Use, recount or starting count logged by mistake can be undone here:
-  // the entry goes, and the count moves back by what it moved.
-  const adjustedRowHtml = (entry) => `
-      <div class="row">
-        <div class="row-main">
-          <span class="row-title-text">${escapeHtml(stockEntryLabel(entry))}</span>
-          <span class="row-meta">${escapeHtml([formatISO(entry.purchasedOn), entry.notes].filter(Boolean).join(" · "))}</span>
+          <span class="row-title-text">${escapeHtml(title)}</span>
+          <span class="row-meta">${escapeHtml(meta.filter(Boolean).join(" · "))}</span>
         </div>
         <div class="row-side">
-          <span class="part-qty">${escapeHtml(stockChangeText(entry))}</span>
-          <button class="ghost small undo-btn" data-undo="${escapeHtml(entry.id)}">Undo</button>
+          <span class="part-qty">${escapeHtml(entry ? stockChangeText(entry) : `${change < 0 ? "−" : "+"}${amount(Math.abs(change))}`)}</span>
+          ${tool ? "" : `<span class="row-meta">${escapeHtml(String(leaves))} left</span>`}
+          ${
+            formsAreLocked() || !entry || entry.kind === "job"
+              ? ""
+              : purchase
+                ? `<button class="ghost small undo-btn" data-edit-purchase="${escapeHtml(entry.id)}">Edit</button>`
+                : `<button class="ghost small undo-btn" data-undo="${escapeHtml(entry.id)}">Undo</button>`
+          }
         </div>
       </div>`;
-
-  const usedRowHtml = ({ service, used }) => {
-    const done = service.status === "done";
-    const when = done ? service.servicedOn : service.dueOn;
-    return `
+  };
+  const planned = services.flatMap((service) =>
+    service.status === "done" || isCommitted(service) ? [] : neededBy(service).filter((used) => used.partId === part.id).map((used) => ({ service, used }))
+  );
+  const plannedHtml = ({ service, used }) => `
       <div class="row">
         <div class="row-main">
           <span class="row-title-text">${escapeHtml(jobForPart(service, used))}</span>
-          <span class="row-meta">${escapeHtml(vehicleName(service.vehicleId))}${when ? ` · ${escapeHtml(formatISO(when))}` : ""} · ${
-            done ? "used" : isCommitted(service) ? "scheduled" : "planned"
-          }</span>
+          <span class="row-meta">${escapeHtml(vehicleName(service.vehicleId))}${service.dueOn ? ` · ${escapeHtml(formatISO(service.dueOn))}` : ""} · planned</span>
         </div>
         <div class="row-side"><span class="part-qty">${escapeHtml(String(used.quantity))} ${escapeHtml(used.unit || part.unit || "each")}</span></div>
       </div>`;
-  };
+
+  const { rows, gap, total, noStart } = ledger;
+  const verdict = tool || !rows.length && !gap
+    ? ""
+    : gap
+      ? `<div class="ledger-gap" role="status">
+          <strong>${noStart ? "No starting amount" : "This doesn't add up"}</strong>
+          <span>The count says ${escapeHtml(amount(ledger.count))}, but the history comes to ${escapeHtml(amount(total))}. ${
+            noStart
+              ? `Probably what you already had when you started: ${escapeHtml(amount(gap))}.`
+              : "A purchase or a use may be missing or wrong below. Put that right first, or if the history is right, count what's there."
+          }</span>
+          ${formsAreLocked() ? "" : `<button type="button" class="small" data-fix-count>Count what's there</button>`}
+        </div>`
+      : `<p class="hint ledger-ok">✓ The history adds up to the count.</p>`;
 
   const overlay = buildModal(`
     <h2>${escapeHtml(part.name)}</h2>
-    <p class="hint">${escapeHtml(partKind(part) === "tool" ? "Reusable" : `${formatQuantity(part)} on the shelf`)}${part.vendor ? ` · from ${part.vendor}` : ""}${buyPriceText(part) ? ` · ${escapeHtml(buyPriceText(part))}` : ""}</p>
-    <div class="section-title">Bought${bought.length ? ` (${bought.length})` : ""}</div>
-    ${bought.length ? `<div class="list">${bought.map(boughtRowHtml).join("")}</div>` : `<p class="empty small">Nothing logged yet.</p>`}
-    ${
-      adjusted.length
-        ? `<div class="section-title">Used &amp; recounted (${adjusted.length})</div><div class="list">${adjusted.map(adjustedRowHtml).join("")}</div>`
-        : ""
-    }
-    <div class="section-title">Used on jobs${usedOn.length ? ` (${usedOn.length})` : ""}</div>
-    ${usedOn.length ? `<div class="list">${usedOn.map(usedRowHtml).join("")}</div>` : `<p class="empty small">Not used on anything yet.</p>`}
+    <p class="hint">${escapeHtml(tool ? "Reusable" : `${formatQuantity(part)} on the shelf`)}${part.vendor ? ` · from ${escapeHtml(part.vendor)}` : ""}${buyPriceText(part) ? ` · ${escapeHtml(buyPriceText(part))}` : ""}</p>
+    ${verdict}
+    <div class="section-title">What's happened${rows.length ? ` (${rows.length})` : ""}</div>
+    ${rows.length ? `<div class="list">${[...rows].reverse().map(rowHtml).join("")}</div>` : `<p class="empty small">Nothing logged yet.</p>`}
+    ${planned.length ? `<div class="section-title">Planned (${planned.length})</div><p class="hint">Still on the shelf until the job is scheduled.</p><div class="list">${planned.map(plannedHtml).join("")}</div>` : ""}
     <div class="modal-actions">
       <button id="history-close">Close</button>
     </div>
   `);
   overlay.querySelector("#history-close").addEventListener("click", () => overlay.remove());
   overlay.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-undo]");
-    const entry = button && adjusted.find((candidate) => candidate.id === button.dataset.undo);
-    if (!entry) return;
-    Promise.resolve(confirmUndoStockEntry(entry))
-      .then((undone) => undone && overlay.remove())
+    const button = event.target.closest("[data-undo], [data-edit-purchase], [data-fix-count]");
+    if (!button) return;
+    const id = button.dataset.undo || button.dataset.editPurchase;
+    const entry = rows.find((row) => row.entry?.id === id)?.entry;
+    const work = button.dataset.undo ? confirmUndoStockEntry(entry) : entry ? openEditPurchaseForm(entry) : openRecountForm(part, state);
+    Promise.resolve(work)
+      .then(async (changed) => {
+        if (!changed) return;
+        overlay.remove();
+        // Back to the same sheet, showing what that did.
+        const now = await getDoc(doc(db, "parts", part.id));
+        if (now.exists()) await openPartHistory({ id: part.id, ...now.data() }, state);
+      })
       .catch(reportActionFailure);
   });
+  state.redraw?.();
+}
+
+const servicesFrom = (snap) => snap.docs.map((d) => ({ id: d.id, vehicleId: d.ref.path.split("/")[1], ...d.data() }));
+
+async function readPartHistory(part) {
+  const [purchases, services, vehicles] = await Promise.all([
+    getDocs(query(collection(db, "purchases"), where("partId", "==", part.id))),
+    getDocs(collectionGroup(db, "services")),
+    getDocs(collection(db, "vehicles")),
+  ]);
+  const list = servicesFrom(services);
+  const ledger = partLedger(part, purchases.docs.map((d) => ({ id: d.id, ...d.data() })), list, new Set(vehicles.docs.map((d) => d.id)));
+  // With no signal this device's copy can be missing records, which would
+  // look like a history that doesn't add up.
+  const complete = ![purchases, services, vehicles].some((snap) => snap.metadata?.fromCache);
+  if (!complete) ledger.gap = 0;
+  else countChecks.set(part.id, ledger);
+  return { ledger, services: list, complete };
+}
+const readPartLedger = async (part) => {
+  const { ledger, complete } = await readPartHistory(part);
+  return complete ? ledger : null;
+};
+
+// Every part's ledger, worked out once each time the app is opened, after the
+// shelf is on screen: it takes every service there's been. Everything the app
+// does moves a part's count and its history together, so what's between them
+// holds until it's put right, which is when a check is dropped.
+const countChecks = new Map();
+let countsChecked = false;
+
+async function checkAllCounts(parts) {
+  if (countsChecked) return false;
+  countsChecked = true;
+  try {
+    const [purchases, services, vehicles] = await Promise.all([
+      getDocs(collection(db, "purchases")),
+      getDocs(collectionGroup(db, "services")),
+      getDocs(collection(db, "vehicles")),
+    ]);
+    if ([purchases, services, vehicles].some((snap) => snap.metadata?.fromCache)) {
+      countsChecked = false;
+      return false;
+    }
+    const entries = purchases.docs.map((d) => ({ id: d.id, ...d.data() }));
+    const list = servicesFrom(services);
+    const ids = new Set(vehicles.docs.map((d) => d.id));
+    for (const part of parts()) countChecks.set(part.id, partLedger(part, entries, list, ids));
+    return true;
+  } catch (err) {
+    countsChecked = false;
+    throw err;
+  }
+}
+
+// What's wrong between a part's count and its history, if anything.
+function checkFor(part) {
+  const check = countChecks.get(part.id);
+  return check && check.gap ? { gap: check.gap, noStart: check.noStart, rows: check.rows, total: roundQty(part.quantity - check.gap) } : null;
+}
+
+// Parts whose only trouble is that what was already there was never written
+// down: today's count is taken as right, and the difference as that amount.
+async function openStartingAmounts(state) {
+  const missing = state.parts.map((part) => ({ part, check: checkFor(part) })).filter(({ check }) => check?.noStart);
+  if (!missing.length) return;
+  const values = await openFormModal({
+    title: "Add starting amounts",
+    hint: "These were on the shelf before the app kept track, so their history starts short. Untick any whose count looks wrong and recount that one instead. No counts change.",
+    fields: missing.map(({ part, check }, i) => ({
+      name: `on${i}`,
+      label: `${[part.name, part.size, part.partNumber && `#${part.partNumber}`].filter(Boolean).join(" ")}: ${roundQty(part.quantity)} ${unitText(part.quantity, part.unit)} now, started with ${check.gap}`,
+      type: "checkbox",
+      value: true,
+    })),
+    submitLabel: "Add them",
+    validate: (v) => (missing.some((_m, i) => v[`on${i}`]) ? null : "Tick at least one."),
+  });
+  if (!values) return;
+  const picked = missing.filter((_m, i) => values[`on${i}`]);
+  await Promise.all(picked.map(({ part, check }) => logStartingAmount(part, check)));
+  picked.forEach(({ part }) => countChecks.delete(part.id));
+  showToast(`Added ${picked.length} starting amount${picked.length === 1 ? "" : "s"}`);
+  state.redraw?.();
+}
+
+// Putting a logged purchase right. The shelf moves by the difference.
+async function openEditPurchaseForm(purchase) {
+  const unit = purchase.unit || "each";
+  const values = await openFormModal({
+    title: "Edit purchase",
+    hint: purchase.partName,
+    fields: [
+      { name: "purchasedOn", label: "Date", type: "date", half: true, value: purchase.purchasedOn || todayISO() },
+      { name: "quantity", label: `How many (${unitText(2, unit)})`, type: "number", step: "0.01", min: 0, inputmode: "decimal", half: true, value: String(roundQty(purchase.quantity)) },
+      { name: "price", label: "Price in all (optional)", type: "number", step: "0.01", min: 0, inputmode: "decimal", half: true, value: purchase.totalCents ? (purchase.totalCents / 100).toFixed(2) : "" },
+      { name: "vendor", label: "From (optional)", type: "text", half: true, value: purchase.vendor || "" },
+      { name: "notes", label: "Notes (optional)", type: "text", value: purchase.notes || "" },
+    ],
+    submitLabel: "Save changes",
+    destructive: { label: "Delete this purchase" },
+    validate: (v) => {
+      if (!(Number(v.quantity) > 0)) return "How many did you buy?";
+      if (!v.purchasedOn) return "When did you buy it?";
+      return null;
+    },
+  });
+  if (!values) return false;
+  if (values.__destructive) return confirmDeletePurchase(purchase);
+
+  const quantity = Number(values.quantity);
+  const was = stockEntryChange(purchase);
+  // A tool's purchase never moved a count, and still doesn't.
+  const change = purchase.change === 0 ? 0 : quantity;
+  const totalCents = values.price ? dollarsToCents(values.price) : null;
+  if (roundQty(change - was)) {
+    await updateDoc(doc(db, "parts", purchase.partId), { quantity: increment(roundQty(change - was)), updatedAt: serverTimestamp() });
+  }
+  await updateDoc(doc(db, "purchases", purchase.id), {
+    purchasedOn: values.purchasedOn,
+    quantity,
+    change,
+    totalCents,
+    unitCostCents: totalCents ? Math.round(totalCents / quantity) : null,
+    vendor: values.vendor || null,
+    notes: values.notes || null,
+    ...(quantity === Number(purchase.quantity) ? {} : { packages: null, packageName: null }),
+  });
+  countChecks.delete(purchase.partId);
+  showToast("Purchase updated");
+  return true;
 }
 
 async function confirmUndoStockEntry(entry) {
@@ -3984,6 +4150,7 @@ const stockEntryChange = (entry) =>
 // Takes an entry back off the log and its effect back off the shelf -- the
 // shelf first, for the same reason moveStock moves it first.
 async function undoStockEntry(entry) {
+  countChecks.delete(entry.partId);
   const change = stockEntryChange(entry);
   try {
     if (change) await updateDoc(doc(db, "parts", entry.partId), { quantity: increment(-change), updatedAt: serverTimestamp() });
@@ -4408,7 +4575,7 @@ function purchaseRowHtml(purchase) {
     .filter(Boolean)
     .join(" · ");
   return `
-    <div class="row purchase-row tappable" data-act="delete-purchase" data-id="${purchase.id}">
+    <div class="row purchase-row tappable" data-act="edit-purchase" data-id="${purchase.id}">
       <div class="row-main">
         <span class="row-title-text">${escapeHtml(purchase.partName || "Part")}</span>
         <span class="row-meta">${escapeHtml(formatISO(purchase.purchasedOn))}${meta ? ` · ${escapeHtml(meta)}` : ""}</span>
@@ -4424,8 +4591,10 @@ function purchaseRowHtml(purchase) {
 
 function handlePurchasesAction(action, id, state) {
   switch (action) {
-    case "delete-purchase":
-      return confirmDeletePurchase(state.purchases.find((purchase) => purchase.id === id));
+    case "edit-purchase": {
+      const purchase = state.purchases.find((candidate) => candidate.id === id);
+      return purchase ? openEditPurchaseForm(purchase) : null;
+    }
     default:
       return null;
   }
@@ -4439,9 +4608,10 @@ async function confirmDeletePurchase(purchase) {
     confirmLabel: "Delete",
     danger: true,
   });
-  if (!confirmed) return;
+  if (!confirmed) return false;
   await deletePurchase(purchase);
   showToast("Purchase deleted");
+  return true;
 }
 
 // What the purchase actually added comes back off -- nothing, for a tool.

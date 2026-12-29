@@ -66,7 +66,7 @@ check("saving an edit leaves the count alone", oil.quantity === oilBefore - 1 &&
 await page.click('.part-row[data-id="p3"]');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("View purchase & usage history")');
-await page.waitForSelector('.modal:has-text("Used & recounted")');
+await page.waitForSelector('.modal:has-text("What\'s happened")');
 const history = await page.locator(".modal").last().textContent();
 check("history lists a Use with what it was used on", /Used on Blue Odyssey/.test(history) && /−32 oz/.test(history));
 

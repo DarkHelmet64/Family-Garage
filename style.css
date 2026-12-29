@@ -1391,6 +1391,20 @@ input[type="file"] {
 
 /* Undo on a hand-logged entry in a part's history. */
 .undo-btn { margin-top: 4px; }
+.ledger-gap {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--amber-border);
+  border-radius: 12px;
+  background: var(--amber-bg);
+}
+.ledger-gap strong { color: var(--amber); }
+.ledger-gap button { margin-top: 4px; }
+.count-flag { color: var(--amber); white-space: normal; text-align: right; }
+.starts-btn { margin: 0 0 12px; }
 
 /* Which stage a service not yet done is at. */
 .stage-line.scheduled { color: var(--green); font-weight: 600; }

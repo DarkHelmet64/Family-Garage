@@ -31,9 +31,10 @@ check("set-aside figures still show", /5 planned/.test(await page.locator('.part
 await page.click('.part-row[data-id="p1"]');
 await page.waitForSelector(".modal");
 await page.click('.modal button:text-is("View purchase & usage history")');
-await page.waitForSelector('.modal:has-text("Used on jobs")');
+await page.waitForSelector('.modal:has-text("What\'s happened")');
 r = await reads();
-check("a part's history reads only that part's log entries", keys(r, "getDocs").includes("purchases?partId==p1") && !keys(r, "getDocs").includes("purchases"));
+check("a part's history reads only that part's log entries", keys(r, "getDocs").includes("purchases?partId==p1"));
+check("the whole log is read once, to check the counts against it", r.getDocs["purchases"] === 1);
 check("…and still finds an old purchase", /NAPA/.test(await page.locator(".modal").last().textContent()));
 await page.click("#history-close");
 await page.click('.modal button:text-is("Cancel")');
