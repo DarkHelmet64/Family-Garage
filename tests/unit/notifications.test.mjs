@@ -109,7 +109,7 @@ await ok("sends, remembers; a failure isn't remembered, so it's tried again; a d
   assert.deepEqual(counts, { devices: 3, sent: 1, quiet: 0, removed: 1, failed: 1 });
 });
 await ok("what's waiting for approval goes to the owner alone, once, and in the daytime", async () => {
-  const owner = { id: "o", endpoint: "1", uid: "RgdrVXUcZRRC884Xbms7ixqmzqE2", timeZone: "America/New_York", lastCheckedOn: "2026-12-28", seen: {} };
+  const owner = { id: "o", endpoint: "1", uid: "hYIwNVlkHPQJmWLrTEmFA1xfK2G2", timeZone: "America/New_York", lastCheckedOn: "2026-12-28", seen: {} };
   const row = { id: "s1", kind: "fillup", recordId: null, title: "Fill-up", vehicleName: "Odyssey", byEmail: "sam@example.com", status: "waiting", timesSent: 1 };
   const s = { ...store([owner, { ...owner, id: "m", endpoint: "2", uid: "someone" }]), submissions: async () => [row, { ...row, id: "s2", status: "declined" }] };
   const sent = [];

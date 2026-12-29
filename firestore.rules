@@ -19,7 +19,7 @@ service cloud.firestore {
     // family.js has the same list and has to match.
     function isOwner() {
       return request.auth != null && request.auth.uid in [
-        'RgdrVXUcZRRC884Xbms7ixqmzqE2'
+        'hYIwNVlkHPQJmWLrTEmFA1xfK2G2'
       ];
     }
     function isFamily() {

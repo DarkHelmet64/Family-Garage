@@ -4,7 +4,7 @@
 export const FAMILY = { email: "family@example.com", password: "correct horse" };
 
 const KEY = "test-signed-out";
-const USER = { uid: localStorage.getItem("test-uid") || "RgdrVXUcZRRC884Xbms7ixqmzqE2", email: FAMILY.email };
+const USER = { uid: localStorage.getItem("test-uid") || "hYIwNVlkHPQJmWLrTEmFA1xfK2G2", email: FAMILY.email };
 const auth = {
   get currentUser() {
     return user;
