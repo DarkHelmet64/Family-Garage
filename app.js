@@ -27,7 +27,9 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { VAPID_PUBLIC_KEY } from "./push-config.js";
-import { startSignIn, isSignedIn, signOutHere, renderSignIn } from "./signin.js";
+import { startSignIn, isSignedIn, signOutHere, renderSignIn, userId, userEmail } from "./signin.js";
+import { isMember } from "./family.js";
+import { submissionFacts, submissionTitle, submissionDate, submissionLine, senderName } from "./submissions.js";
 
 import {
   isoToDate,
@@ -50,7 +52,9 @@ import {
   openAlertModal,
   openConfirmModal,
   openPickerModal,
+  openPhotoViewer,
   openFormModal,
+  lockForms,
   openQrModal,
   mpgChartSvg,
   usageUnit,
@@ -234,6 +238,7 @@ function showPage() {
   $app = fresh;
   shopsElsewhere = null; // worked out for one vehicle's page
   readAddress();
+  limitToMember(isMember(userId()));
   if (!isSignedIn() && !sessionFlag(SKIP_SIGN_IN) && !isConfigMissing()) {
     document.getElementById("tabs")?.remove();
     document.body.classList.remove("has-tabs");
@@ -437,6 +442,7 @@ function renderGarageView() {
       <button class="ghost" id="more-btn">More</button>
     </div>
     <div id="vehicle-list"><p class="loading">Loading…</p></div>
+    <section id="approvals" hidden></section>
     <section id="coming-up" hidden>
       <h2>Needs attention</h2>
       <div id="coming-up-body"><p class="loading small">Reading the whole garage…</p></div>
@@ -444,6 +450,7 @@ function renderGarageView() {
   `;
 
   document.getElementById("more-btn").addEventListener("click", openGarageMenu);
+  watchSubmissions(document.getElementById("approvals"));
   const listEl = document.getElementById("vehicle-list");
   watchVehicles((vehicles) => {
     document.getElementById("coming-up").hidden = !vehicles.length;
@@ -572,6 +579,7 @@ function dueSummary(service, odometerMiles) {
 const refreshingSummaries = new Set();
 
 function refreshStaleSummaries(vehicles) {
+  if (isMember(userId())) return;
   for (const vehicle of vehicles) {
     if (vehicle.statsVersion === STATS_VERSION || refreshingSummaries.has(vehicle.id)) continue;
     refreshingSummaries.add(vehicle.id);
@@ -641,7 +649,7 @@ async function pushSubscription() {
 
 const subscriptionFields = (subscription) => {
   const { endpoint, keys } = subscription.toJSON();
-  return { endpoint, keys, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York" };
+  return { endpoint, keys, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "America/New_York", uid: userId() };
 };
 
 async function openNotificationSettings() {
@@ -681,6 +689,7 @@ async function openNotificationSettings() {
         hint: "It comes soon after this, sometimes up to an hour or so late.",
       },
     ],
+    canSave: true,
     submitLabel: device ? "Save" : "Turn on",
     destructive: device ? { label: "Turn off on this device" } : null,
     validate: (v) => (v.vehicleIds.length ? null : "Pick at least one vehicle."),
@@ -716,7 +725,7 @@ async function openNotificationSettings() {
     if (device) await updateDoc(doc(db, "devices", device.id), fields);
     else {
       const ref = await addDoc(collection(db, "devices"), { ...fields, seen: {}, lastCheckedOn: null, createdAt: serverTimestamp() });
-      rememberDevice({ id: ref.id, endpoint: fields.endpoint });
+      rememberDevice({ id: ref.id, endpoint: fields.endpoint, uid: fields.uid });
     }
   } catch (err) {
     if (err?.code !== "permission-denied") throw err;
@@ -724,7 +733,7 @@ async function openNotificationSettings() {
     return;
   }
   if (device) return showToast("Saved");
-  rememberDevice({ id: thisDevice().id, endpoint: fields.endpoint });
+  rememberDevice({ id: thisDevice().id, endpoint: fields.endpoint, uid: fields.uid });
   const registration = await navigator.serviceWorker.ready;
   await registration
     .showNotification("Notifications are on", { body: `You'll hear from Family Garage after ${hourLabel(fields.notifyHour)} when there's something new.`, icon: "icons/icon-192.png", tag: "garage" })
@@ -738,23 +747,20 @@ async function keepPushAddressCurrent() {
   const device = thisDevice();
   if (!device || notificationBlocker() || Notification.permission !== "granted") return;
   const fields = subscriptionFields(await pushSubscription());
-  if (fields.endpoint === device.endpoint) return;
+  if (fields.endpoint === device.endpoint && fields.uid === (device.uid ?? null)) return;
   await updateDoc(doc(db, "devices", device.id), fields);
-  rememberDevice({ id: device.id, endpoint: fields.endpoint });
+  rememberDevice({ id: device.id, endpoint: fields.endpoint, uid: fields.uid });
 }
-window.addEventListener("load", () => {
-  keepPushAddressCurrent().catch((err) => console.warn("Couldn't refresh the push address", err));
-});
 
 function openGarageMenu() {
   openPickerModal({
     title: "More",
     options: [
-      { value: "new", label: "+ Add a vehicle" },
+      ...(isMember(userId()) ? [] : [{ value: "new", label: "+ Add a vehicle" }]),
       { value: "notifications", label: "🔔 Notifications" },
       { value: "names", label: "🏷️ Service names" },
       { value: "export", label: "⬇️ Export data" },
-      { value: "repair-jobs", label: "🔧 Fill in which job parts went on" },
+      ...(isMember(userId()) ? [] : [{ value: "repair-jobs", label: "🔧 Fill in which job parts went on" }]),
       { value: "qr", label: "Show QR code" },
       ...(isSignedIn() ? [{ value: "sign-out", label: "Sign out on this device" }] : []),
     ],
@@ -1503,6 +1509,7 @@ let physicalStockDone = false;
 // `changed: true`, to whether this call changed any count instead. Safe to
 // call anywhere, as often as wanted: the work happens once per page.
 async function ensurePhysicalStock({ changed = false } = {}) {
+  if (isMember(userId())) return !changed;
   if (!physicalStockMove) {
     physicalStockMove = movePartsToPhysicalStock()
       .catch((err) => {
@@ -2139,7 +2146,7 @@ async function handleGarageAction(action, id, state) {
       options: [
         { value: "plan", label: "📋 Plan or schedule a service" },
         { value: "done", label: "✅ Log a service already done" },
-        ...(open.length > 1 ? [{ value: "visit", label: "🧰 Log planned jobs as one visit" }] : []),
+        ...(open.length > 1 && !isMember(userId()) ? [{ value: "visit", label: "🧰 Log planned jobs as one visit" }] : []),
       ],
     });
     if (choice === "plan") return openScheduleServiceForm(ws, null, ws.odometerMiles);
@@ -2496,6 +2503,8 @@ const VISITS_FIRST = 5;
 // already logged, so one trip doesn't end up as two records. `records` are
 // planned or scheduled jobs; `preset` is one straight off the schedule.
 async function finishJobs(ws, { records = null, preset = null }) {
+  // Fitting it into a past visit is for whoever approves it.
+  if (isMember(userId())) return openCompletedServiceForm(ws, preset ? null : records[0], ws.odometerMiles, preset ? { preset } : { completing: true });
   const visits = ws.services
     .filter((service) => service.status === "done")
     .sort((a, b) => String(b.servicedOn || "").localeCompare(String(a.servicedOn || "")));
@@ -4095,7 +4104,7 @@ async function openPartForm(existing, state) {
           partKind(existing) !== "tool"
             ? { label: "Recount what's on the shelf", onClick: () => openRecountForm(existing, state) }
             : null,
-          { label: "View purchase & usage history", onClick: () => openPartHistory(existing, state) },
+          { label: "View purchase & usage history", look: true, onClick: () => openPartHistory(existing, state) },
         ]
       : null,
     destructive: existing ? { label: "Remove from the parts list" } : null,
@@ -4755,6 +4764,7 @@ async function knownShops(state) {
 const repairedTitles = new Set();
 
 function repairDerivedTitles(vehicleId, services) {
+  if (isMember(userId())) return;
   for (const service of services) {
     if (!looksDerived(service.title) || repairedTitles.has(service.id)) continue;
     repairedTitles.add(service.id);
@@ -5149,6 +5159,236 @@ function currentOdometer(vehicle, fillups, services) {
   return readings.length ? Math.max(...readings) : null;
 }
 
+// ---------------------------------------------------------------------------
+// Sending in for approval
+//
+// A login that isn't the owner's fills in the same sheets, but saving one
+// puts it in `submissions` rather than on the vehicle, where nothing counts
+// it. Approving one puts its sheet through the ordinary saving below, as the
+// owner. `review` is the submission a sheet was opened from: as it was sent
+// (`asIs`), to be fixed first, or by its sender, to change it.
+// ---------------------------------------------------------------------------
+
+// What someone who isn't the owner can press. Anything else that acts on a
+// record is hidden, and firestore.rules would refuse it.
+const MEMBER_ACTS = [
+  "log-fuel", "garage-fillup", "edit-fillup", "history-fillup",
+  "garage-service", "log-service", "open-service", "edit-service", "history-service", "complete-service", "done-open", "already-done",
+  "edit-part", "edit-plan", "open-schedule", "view-purchases", "vehicle-menu", "open-submission",
+  "toggle-name", "toggle-later", "toggle-history", "toggle-fillups", "show-older-purchases", "service-vehicle",
+  "filter-category", "filter-vehicle", "filter-low", "history-vehicle", "history-kind", "history-more",
+];
+
+function limitToMember(limited) {
+  lockForms(limited);
+  document.body.classList.toggle("member", limited);
+  if (!limited || document.getElementById("member-style")) return;
+  const style = document.createElement("style");
+  style.id = "member-style";
+  const allowed = MEMBER_ACTS.map((act) => `[data-act="${act}"]`).join(", ");
+  style.textContent = `body.member :is(button[data-act]:not(.att-row, ${allowed}), [data-buy], [data-undo], a[href="?new"]) { display: none !important; }
+    body.member .att-actions:not(:has(${allowed})) { display: none; }`;
+  document.head.appendChild(style);
+}
+
+// Rows can't be hidden, only made to do nothing.
+document.addEventListener(
+  "click",
+  (event) => {
+    const target = document.body.classList.contains("member") && event.target.closest("[data-act]");
+    if (target && !MEMBER_ACTS.includes(target.dataset.act)) event.stopPropagation();
+  },
+  true
+);
+
+async function fillInOrReview(review, form) {
+  const sending = isMember(userId());
+  if (!review) return openFormModal({ ...form, ...(sending ? { canSave: true, destructive: null, submitLabel: "Send for approval" } : {}) });
+  // Approving it as it stands still has to pass what the sheet itself checks:
+  // the shelf may have changed since, and an odd mileage gets a second look.
+  const notice = review.asIs && form.validate ? form.validate(review.values) : null;
+  if (review.asIs && !notice) return review.values;
+  const draft = review.values.photos ? { ...review.values, photos: review.values.photos.items } : review.values;
+  return openFormModal({ ...form, draft, notice, canSave: true, destructive: null, submitLabel: sending ? "Send again" : "Approve" });
+}
+
+async function sendForApproval(state, kind, existing, values, review) {
+  const { photos, ...sheet } = values;
+  const items = photos?.items || [];
+  const added = items.filter((photo) => !photo.id && !photo.sentId);
+  const kept = new Set(items.map((photo) => photo.sentId).filter(Boolean));
+  const fields = {
+    values: JSON.parse(JSON.stringify(sheet)),
+    title: submissionTitle(kind, sheet),
+    on: submissionDate(kind, sheet),
+    status: "waiting",
+    note: null,
+    photoCount: kept.size + added.length,
+  };
+  let id = review?.id;
+  if (id) {
+    for (const photo of review.values.photos?.items || []) {
+      if (photo.sentId && !kept.has(photo.sentId)) await deleteDoc(doc(db, "submissions", id, "photos", photo.sentId));
+    }
+    await updateDoc(doc(db, "submissions", id), { ...fields, timesSent: increment(1) });
+  } else {
+    id = (
+      await addDoc(collection(db, "submissions"), {
+        ...fields,
+        kind,
+        vehicleId: state.id,
+        vehicleName: state.vehicle.name,
+        recordId: existing?.id || null,
+        finishes: kind === "done" && !!existing && existing.status !== "done",
+        by: userId(),
+        byEmail: userEmail(),
+        timesSent: 1,
+        createdAt: serverTimestamp(),
+      })
+    ).id;
+  }
+  for (const photo of added) {
+    await addDoc(collection(db, "submissions", id, "photos"), {
+      dataUrl: photo.dataUrl,
+      width: photo.width ?? null,
+      height: photo.height ?? null,
+      bytes: photo.bytes ?? null,
+      addedOn: new Date().toISOString(),
+    });
+  }
+  showToast("Sent for approval");
+  return false;
+}
+
+async function loadSentPhotos(id) {
+  const snap = await getDocs(collection(db, "submissions", id, "photos"));
+  return snap.docs
+    .map((d) => ({ sentId: d.id, ...d.data() }))
+    .sort((a, b) => String(a.addedOn || "").localeCompare(String(b.addedOn || "")));
+}
+
+async function clearSubmission(id) {
+  const photos = await getDocs(collection(db, "submissions", id, "photos")).catch(() => ({ docs: [] }));
+  await Promise.all(photos.docs.map((d) => deleteDoc(doc(db, "submissions", id, "photos", d.id))));
+  await deleteDoc(doc(db, "submissions", id));
+}
+
+// The owner sees everything waiting; anyone else, what they sent.
+function watchSubmissions(section) {
+  const sending = isMember(userId());
+  let rows = [];
+  onSnapshot(
+    collection(db, "submissions"),
+    (snap) => {
+      rows = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .filter((row) => (sending ? row.by === userId() : row.status === "waiting"))
+        .sort((a, b) => String(a.on || "").localeCompare(String(b.on || "")));
+      section.hidden = !rows.length;
+      section.innerHTML = `
+        <h2>${sending ? "Sent for approval" : "Waiting for your approval"}</h2>
+        <div class="list">${rows
+          .map((row) => {
+            const declined = row.status === "declined";
+            const about = [row.vehicleName, row.on ? formatISO(row.on, { withYear: "auto" }) : null, sending ? null : `from ${senderName(row.byEmail)}`];
+            return `
+              <div class="att-item"><button class="att-row" data-act="open-submission" data-id="${escapeHtml(row.id)}">
+                <span class="row-main">
+                  <span class="row-title-text">${escapeHtml(submissionLine(row))}</span>
+                  <span class="row-meta">${escapeHtml(about.filter(Boolean).join(" · "))}</span>
+                  ${declined && row.note ? `<span class="row-meta">${escapeHtml(row.note)}</span>` : ""}
+                </span>
+                <span class="badge ${declined ? "overdue" : "soon"}">${declined ? "Declined" : "Waiting"}</span>
+              </button></div>`;
+          })
+          .join("")}</div>`;
+    },
+    // Before the rules that go with it are published there's nothing to show.
+    (err) => console.warn("Couldn't read what's waiting for approval", err)
+  );
+  section.addEventListener("click", (event) => {
+    const row = rows.find((candidate) => candidate.id === event.target.closest("[data-act='open-submission']")?.dataset.id);
+    if (row) openSubmission(row).catch(reportActionFailure);
+  });
+}
+
+async function openSubmission(row) {
+  const sending = isMember(userId());
+  const [ws, photos] = await Promise.all([loadVehicleWorkspace(row.vehicleId), loadSentPhotos(row.id)]);
+  const record = row.recordId ? (row.kind === "fillup" ? ws.fillups : ws.services).find((candidate) => candidate.id === row.recordId) || null : null;
+  const gone = !!row.recordId && !record;
+  const facts = submissionFacts(row, record);
+  const choice = await new Promise((resolve) => {
+    const overlay = buildModal(
+      `
+        <h2>${escapeHtml(submissionLine(row))}</h2>
+        <p class="hint">${escapeHtml([row.vehicleName, sending ? null : `from ${senderName(row.byEmail)}`].filter(Boolean).join(" · "))}</p>
+        ${row.status === "declined" ? `<p class="form-error">Declined${row.note ? `: ${escapeHtml(row.note)}` : "."}</p>` : ""}
+        ${gone ? `<p class="form-error">The record this changes has been deleted.</p>` : ""}
+        <dl class="facts">${facts
+          .map(({ label, text, was }) => `<dt>${escapeHtml(label)}</dt><dd>${was === undefined ? "" : `<s>${escapeHtml(was)}</s> `}<b>${escapeHtml(text)}</b></dd>`)
+          .join("")}</dl>
+        ${facts.length || photos.length ? "" : `<p class="hint">Nothing in it is different from the record now.</p>`}
+        ${photos.length ? `<div class="photo-strip">${photos.map((photo, index) => `<a class="photo-thumb" href="${escapeHtml(photo.dataUrl)}" data-photo="${index}"><img src="${escapeHtml(photo.dataUrl)}" alt="Receipt ${index + 1}" /></a>`).join("")}</div>` : ""}
+        <div class="modal-actions">
+          ${
+            sending
+              ? `<button class="secondary" data-choice="withdraw">${row.status === "declined" ? "Remove" : "Withdraw"}</button>${gone ? "" : `<button data-choice="fix">Change it</button>`}`
+              : `<button class="secondary" data-choice="decline">Decline</button>${gone ? "" : `<button data-choice="approve">Approve</button>`}`
+          }
+        </div>
+        ${sending || gone ? "" : `<button class="link-plain" data-choice="fix">Fix something first</button>`}
+        <button class="link-plain" data-choice="">Close</button>
+      `,
+      { onDismiss: () => resolve("") }
+    );
+    overlay.addEventListener("click", (event) => {
+      const photo = event.target.closest("[data-photo]");
+      if (photo) {
+        event.preventDefault();
+        openPhotoViewer(photos[Number(photo.dataset.photo)]);
+        return;
+      }
+      const button = event.target.closest("[data-choice]");
+      if (!button) return;
+      overlay.remove();
+      resolve(button.dataset.choice);
+    });
+  });
+  if (!choice) return;
+
+  // It may have been sent again, or dealt with on another device, meanwhile.
+  const now = await getDoc(doc(db, "submissions", row.id));
+  if (!now.exists()) return showToast("That one's already been dealt with");
+  if ((now.data().timesSent || 1) !== (row.timesSent || 1)) {
+    await openAlertModal("This was changed while you had it open. Here's how it is now.");
+    return openSubmission({ id: row.id, ...now.data() });
+  }
+
+  if (choice === "withdraw") {
+    await clearSubmission(row.id);
+    showToast(row.status === "declined" ? "Removed" : "Withdrawn");
+    return;
+  }
+  if (choice === "decline") {
+    const answer = await openFormModal({
+      title: "Decline this?",
+      hint: `${senderName(row.byEmail)} can fix it and send it again.`,
+      fields: [{ name: "note", label: "Why (optional)", type: "text", value: "", placeholder: "Wrong vehicle" }],
+      submitLabel: "Decline",
+    });
+    if (!answer) return;
+    await updateDoc(doc(db, "submissions", row.id), { status: "declined", note: answer.note || null });
+    showToast("Declined");
+    return;
+  }
+
+  const review = { id: row.id, values: row.values, asIs: choice === "approve" };
+  if (row.kind === "fillup") await openFillupForm(ws, record, review);
+  else if (row.kind === "plan") await openScheduleServiceForm(ws, record, ws.odometerMiles, { review });
+  else await openCompletedServiceForm(ws, record, ws.odometerMiles, { completing: !!record && record.status !== "done", review });
+}
+
 // For a form's validate: the first Save shows the doubt in place, and the same
 // thing saved again goes through -- odd isn't always wrong.
 function secondLook() {
@@ -5173,7 +5413,7 @@ function mileageQuestion(on, miles, fillups) {
   return `Your fill-ups put the odometer ${range} on ${formatISO(on, { withYear: "auto" })}, not ${formatMiles(miles)}.`;
 }
 
-async function openFillupForm(state, existing) {
+async function openFillupForm(state, existing, review = null) {
   const odometerMiles = currentOdometer(state.vehicle, state.fillups, state.services);
   // Only fill-ups that produce an MPG reading can be counted or not, so the
   // toggle appears for those and stays out of the way otherwise.
@@ -5190,12 +5430,13 @@ async function openFillupForm(state, existing) {
       }
     : { odometer: "", gallons: "", total: "", fullTank: true, filledOn: todayISO(), station: "" };
 
-  const values = await openFillupFormWith(draft, odometerMiles, !!existing, hasReading ? reading : null, state.fillups.filter((f) => f.id !== existing?.id));
+  const values = await openFillupFormWith(draft, odometerMiles, !!existing, hasReading ? reading : null, state.fillups.filter((f) => f.id !== existing?.id), review);
   if (!values) return;
   if (values.__destructive) {
     await deleteFillup(state, existing.id);
     return;
   }
+  if (isMember(userId())) return sendForApproval(state, "fillup", existing, values, review);
 
   const payload = {
     odometerMiles: Math.round(Number(values.odometer)),
@@ -5222,6 +5463,7 @@ async function openFillupForm(state, existing) {
       createdAt: serverTimestamp(),
     });
   }
+  if (review) await clearSubmission(review.id);
   await recomputeSummary(state.id);
   showToast(existing ? "Fill-up updated" : "Fill-up logged");
 }
@@ -5236,11 +5478,11 @@ function wouldAutoExclude(state, id) {
 
 // Split out so a rejected odometer sanity-check can reopen the sheet with what
 // was already typed instead of making someone enter it all again.
-async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null, others = []) {
+async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null, others = [], review = null) {
   const ask = secondLook();
   // One from before the latest fill-up is judged by the ones around it.
   const isOlder = (on) => others.some((f) => f.filledOn > on);
-  const values = await openFormModal({
+  const values = await fillInOrReview(review, {
     title: isEdit ? "Edit fill-up" : "Log fill-up",
     fields: [
       {
@@ -5334,7 +5576,7 @@ async function openFillupFormWith(draft, odometerMiles, isEdit, reading = null, 
       confirmLabel: "Save anyway",
     });
     if (!ok) {
-      return openFillupFormWith({ ...values, fullTank: values.fullTank }, odometerMiles, isEdit, reading, others);
+      return openFillupFormWith({ ...values, fullTank: values.fullTank }, odometerMiles, isEdit, reading, others, review && { ...review, values, asIs: false });
     }
   }
   return values;
@@ -5379,10 +5621,10 @@ function openAddServiceMenu(state, odometerMiles) {
 // scheduled, it has a date and its parts come out of the inventory. `stage`
 // opens it at one or the other (a Schedule button opens a planned job at
 // "scheduled").
-async function openScheduleServiceForm(state, existing, odometerMiles, { stage = null } = {}) {
+async function openScheduleServiceForm(state, existing, odometerMiles, { stage = null, review = null } = {}) {
   const catalogue = partsCatalogue(state, existing);
   const startStage = stage || (existing ? serviceStage(existing) : "planned");
-  const values = await openFormModal({
+  const values = await fillInOrReview(review, {
     title: existing ? (startStage === "scheduled" ? "Schedule service" : "Edit planned service") : "Plan a service",
     hint: existing
       ? "Planned leaves the parts on the shelf. Scheduled needs a date and takes them out of the inventory."
@@ -5488,6 +5730,8 @@ async function openScheduleServiceForm(state, existing, odometerMiles, { stage =
     return;
   }
 
+  if (isMember(userId())) return sendForApproval(state, "plan", existing, values, review);
+
   const scheduling = values.stage === "scheduled";
   const shared = {
     status: "scheduled",
@@ -5553,6 +5797,7 @@ async function openScheduleServiceForm(state, existing, odometerMiles, { stage =
     const what = scheduling ? "scheduled" : "planned";
     showToast(titles.length > 1 ? `${titles.length} services ${what}` : `Service ${what}`);
   }
+  if (review) await clearSubmission(review.id);
   await recomputeSummary(state.id);
 }
 
@@ -5573,7 +5818,7 @@ async function openScheduleServiceForm(state, existing, odometerMiles, { stage =
 // `attaching` adds jobs to `existing`, a visit already logged: open records,
 // which come off the list the way folded ones do, or a job straight off the
 // schedule. The visit keeps everything it had.
-async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null, preset = null, attaching = null } = {}) {
+async function openCompletedServiceForm(state, existing, odometerMiles, { completing = false, folding = null, combining = null, preset = null, attaching = null, review = null } = {}) {
   if (attaching) {
     folding = attaching.records;
     preset = attaching.preset;
@@ -5618,8 +5863,11 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
         ? "shop"
         : "shelf"
       : existing?.partsFrom;
+  // What was sent with it joins what's on the record already.
+  const sentPhotos = review ? await loadSentPhotos(review.id) : [];
+  if (review) review = { ...review, values: { ...review.values, photos: { items: [...mergedPhotos, ...sentPhotos], removedIds: [] } } };
   const ask = secondLook();
-  const values = await openFormModal({
+  const values = await fillInOrReview(review, {
     title: attaching
       ? "Add to this visit"
       : combining
@@ -5805,6 +6053,8 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     return;
   }
 
+  if (isMember(userId())) return sendForApproval(state, "done", existing, values, review);
+
   const odo = values.odometer ? Math.round(Number(values.odometer)) : null;
   const repeatMiles = values.repeatMiles ? Math.round(Number(values.repeatMiles)) : null;
   const repeatMonths = values.repeatMonths ? Math.round(Number(values.repeatMonths)) : null;
@@ -5964,6 +6214,7 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     showToast("Service logged");
   }
 
+  if (review) await clearSubmission(review.id);
   await recomputeSummary(state.id);
 }
 
@@ -6041,10 +6292,9 @@ function openVehicleMenu(state) {
   openPickerModal({
     title: state.vehicle.name,
     options: [
-      { value: "edit", label: "Edit details" },
-      { value: "import", label: "Import from a spreadsheet" },
+      ...(isMember(userId()) ? [] : [{ value: "edit", label: "Edit details" }, { value: "import", label: "Import from a spreadsheet" }]),
       { value: "qr", label: "Show QR code" },
-      { value: "delete", label: "Delete vehicle" },
+      ...(isMember(userId()) ? [] : [{ value: "delete", label: "Delete vehicle" }]),
     ],
   }).then((choice) => {
     if (choice === "edit") openEditVehicleForm(state);
@@ -6748,4 +6998,7 @@ async function recomputeSummary(id) {
 }
 
 window.__garageStarted = true;
-onSignInChange(showPage);
+onSignInChange(() => {
+  showPage();
+  keepPushAddressCurrent().catch((err) => console.warn("Couldn't refresh the push address", err));
+});

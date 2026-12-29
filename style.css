@@ -433,7 +433,7 @@ button:disabled { opacity: 0.5; cursor: default; }
   margin: 4px 0 6px;
 }
 
-.action-row [hidden] { display: none; }
+.action-row [hidden], .modal-actions [hidden] { display: none; }
 
 .action-row button, .action-row .btn { flex: 1; }
 
@@ -1598,3 +1598,12 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
 .due-badge.soon { color: var(--amber); }
 .toast-action { background: none; color: inherit; text-decoration: underline; padding: 4px 4px 4px 14px; }
 .toast-action:active { background: none; }
+
+/* Approvals -------------------------------------------------------------- */
+
+.facts { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin: 12px 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.facts dd b { font-weight: 600; }
+.facts s { color: var(--muted); margin-right: 4px; }
+.read-only [data-photo-strip] .photo-add { display: none; }

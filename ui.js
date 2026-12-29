@@ -152,10 +152,22 @@ export function openPickerModal({ title, options, cancelLabel = "Cancel", moreLa
 // Resolves with a { name: value } object, or null if the sheet was dismissed.
 // ---------------------------------------------------------------------------
 
-export function openFormModal({ title, hint, fields, submitLabel = "Save", validate, destructive, secondaryAction }) {
+let formsLocked = false;
+
+// For a login that can look but not change: every sheet opens to be read,
+// unless it says `canSave`.
+export function lockForms(locked) {
+  formsLocked = locked;
+}
+
+// `draft` fills the sheet with values it handed back earlier; `notice` opens
+// it already saying what's wrong.
+export function openFormModal({ title, hint, fields, submitLabel = "Save", validate, destructive, secondaryAction, canSave = !formsLocked, draft = null, notice = null }) {
+  if (draft) fields = fields.map((field) => (field.name in draft ? { ...field, value: draft[field.name] } : field));
+  if (!canSave) destructive = null;
   // One quiet extra action under the buttons, or several -- a part's sheet
   // offers both a recount and its history.
-  const secondaryActions = [secondaryAction].flat().filter(Boolean);
+  const secondaryActions = [secondaryAction].flat().filter((action) => action && (canSave || action.look));
   return new Promise((resolve) => {
     const fieldHtml = fields.map((field) => renderField(field)).join("");
 
@@ -166,8 +178,8 @@ export function openFormModal({ title, hint, fields, submitLabel = "Save", valid
         <div class="form-grid">${fieldHtml}</div>
         <p class="form-error" id="form-error" hidden></p>
         <div class="modal-actions">
-          <button class="secondary" id="form-cancel">Cancel</button>
-          <button id="form-submit">${escapeHtml(submitLabel)}</button>
+          <button class="secondary" id="form-cancel">${canSave ? "Cancel" : "Close"}</button>
+          <button id="form-submit" ${canSave ? "" : "hidden"}>${escapeHtml(submitLabel)}</button>
         </div>
         ${secondaryActions
           .map((action, index) => `<button type="button" class="link-plain" data-form-secondary="${index}">${escapeHtml(action.label)}</button>`)
@@ -178,6 +190,10 @@ export function openFormModal({ title, hint, fields, submitLabel = "Save", valid
     );
 
     const errorEl = overlay.querySelector("#form-error");
+    if (notice) {
+      errorEl.textContent = notice;
+      errorEl.hidden = false;
+    }
 
     // Photo fields keep their own state: which pictures are on the record now,
     // which have been added in this sheet, and which have been taken off.
@@ -272,6 +288,7 @@ export function openFormModal({ title, hint, fields, submitLabel = "Save", valid
     };
 
     const submit = () => {
+      if (!canSave) return;
       const values = readValues();
       const error = validate ? validate(values) : null;
       if (error) {
@@ -307,6 +324,13 @@ export function openFormModal({ title, hint, fields, submitLabel = "Save", valid
         if (e.key === "Enter") submit();
       });
     });
+
+    if (!canSave) {
+      // Receipts can still be opened; the rest is only there to read.
+      overlay.classList.add("read-only");
+      overlay.querySelectorAll(".form-grid :is(input, select, textarea, button):not([data-photo-index])").forEach((el) => (el.disabled = true));
+      return;
+    }
 
     // A select skips the same way a checkbox does -- typing a letter to start
     // filling in the field after it would otherwise jump the select to
@@ -1114,7 +1138,7 @@ function bindPhotoField(overlay, field, state, errorEl) {
     strip.querySelector("[data-photo-input]").addEventListener("change", onPick);
     strip.querySelectorAll("[data-photo-index]").forEach((button) => {
       button.addEventListener("click", () => openPhotoViewer(state.items[Number(button.dataset.photoIndex)], {
-        onRemove: () => {
+        onRemove: overlay.classList.contains("read-only") ? null : () => {
           const [removed] = state.items.splice(Number(button.dataset.photoIndex), 1);
           if (removed && removed.id) state.removedIds.push(removed.id);
           render();

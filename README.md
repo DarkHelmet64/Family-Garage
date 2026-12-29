@@ -996,10 +996,23 @@ a merge are exactly what they were before, just agreeing on what to call it.
 
 ## The family login
 
-The app asks for one shared email and password, once on each device, and the
-device stays signed in. **More > Sign out on this device** signs it out and
+The app asks for an email and password once on each device, and the device
+stays signed in. **More > Sign out on this device** signs it out and
 removes its copy of your records. Safari and the Home Screen app keep separate
 logins, so each asks once.
+
+There are two kinds of login:
+
+- **The owner** can do everything, and approves what the others send in.
+- **Everyone else** can see everything, and can add or change fill-ups and
+  services, but theirs are sent for approval. They can fix or withdraw one
+  until it's decided, and can't delete or change anything else.
+
+What's waiting shows at the top of the owner's Garage page, to **Approve**,
+**Decline** or fix first. Until it's approved it counts for nothing: not
+mileage, MPG, due dates or parts. Approving saves it as if the owner had
+entered it. If the owner has notifications on, the hourly job says when
+something new is waiting, between 7 in the morning and 10 at night.
 
 What actually protects your records is `firestore.rules`: once published, the
 database answers only the accounts listed there. Until then it's open to anyone who
@@ -1013,10 +1026,10 @@ Setting it up, in this order so nobody is shut out:
 2. Under **Users**, press **Add user**. Use an email you can open, since
    that's where a password reset goes, and a password you use nowhere else.
    Copy the new user's **User UID**.
-3. In `firestore.rules`, `isFamily()` lists the accounts let in. Put your UID
-   there in place of this family's, or several for a login each; they all have
-   the same access. A UID isn't a secret; the password is, and never goes in
-   this repo.
+3. Put the UIDs in place of this family's, in two files that have to match:
+   the owner's in `isOwner()` and everyone else's in `isFamily()` in
+   `firestore.rules`, and the same in `family.js`. A UID isn't a secret; the
+   password is, and never goes in this repo.
 4. Sign in on every device you use.
 5. If you use notifications, give the scheduled job its own key. In **Project
    settings > Service accounts**, press **Generate new private key**. On

@@ -2,60 +2,104 @@ rules_version = '2';
 
 // Security model for this app:
 // - This is a static, serverless site (no backend), so these rules are the only
-//   real access control. They are intentionally permissive: anyone who has the
-//   link to your site can read the gas log and service records, and anyone with
-//   the link can add to them.
-// - Treat the site like an unlisted shared document -- fine for a family's own
-//   vehicles, not for anything you'd mind a stranger reading. Don't post the
-//   link publicly.
+//   real access control. The app hides what a login can't do, but it's these
+//   that refuse it.
+// - Everyone in the family can read everything. Only the owner changes the
+//   records. What anyone else adds or changes goes in `submissions`, and the
+//   owner's app puts it on the record once it's approved.
 // - The shape checks below aren't a permission system; they just stop
 //   malformed data from landing in the collections.
 
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Only the family's logins get in, each with the same full access. Their
-    // User UIDs are shown in the Firebase console under Authentication >
-    // Users; they aren't secret. Being signed in isn't enough on its own,
-    // since anyone can ask Firebase to make them an account.
-    function isFamily() {
+    // The family's User UIDs, shown in the Firebase console under
+    // Authentication > Users; they aren't secret. Being signed in isn't enough
+    // on its own, since anyone can ask Firebase to make them an account.
+    // family.js has the same list and has to match.
+    function isOwner() {
       return request.auth != null && request.auth.uid in [
-        'RgdrVXUcZRRC884Xbms7ixqmzqE2',
+        'RgdrVXUcZRRC884Xbms7ixqmzqE2'
+      ];
+    }
+    function isFamily() {
+      return isOwner() || (request.auth != null && request.auth.uid in [
         '6ZCVJBYGI9XbyTYEUAAoNEsdDRl2',
         'bpPlZmjZ0pd7xhYHsYYXw9VygUk1'
-      ];
+      ]);
+    }
+
+    // What the family has sent in for the owner to approve: a sheet as it was
+    // filled in, which changes nothing until then. Its sender can fix it, which
+    // puts it back to waiting, or take it back; only the owner can decline it.
+    match /submissions/{submissionId} {
+      function isSender() {
+        return isFamily() && resource.data.by == request.auth.uid;
+      }
+      function wellFormed() {
+        return request.resource.data.kind in ['fillup', 'plan', 'done']
+               && request.resource.data.vehicleId is string
+               && request.resource.data.values is map
+               && request.resource.data.status == 'waiting';
+      }
+      allow read: if isFamily();
+      allow create: if isFamily() && wellFormed()
+                    && request.resource.data.by == request.auth.uid
+                    && request.resource.data.byEmail == request.auth.token.email
+                    && request.resource.data.createdAt == request.time;
+      allow update: if isOwner();
+      allow update: if isSender() && wellFormed()
+                    && request.resource.data.diff(resource.data).affectedKeys()
+                         .hasOnly(['values', 'title', 'on', 'status', 'note', 'photoCount', 'timesSent']);
+      allow delete: if isOwner();
+      allow delete: if isSender();
+
+      match /photos/{photoId} {
+        function sentThis() {
+          return isFamily()
+                 && get(/databases/$(database)/documents/submissions/$(submissionId)).data.by == request.auth.uid;
+        }
+        allow read: if isFamily();
+        allow create: if sentThis() && request.resource.data.keys().hasAll(['dataUrl'])
+                      && request.resource.data.dataUrl is string
+                      && request.resource.data.dataUrl.size() < 900000
+                      && request.resource.data.dataUrl.matches('data:image/.*');
+        allow update: if false;
+        allow delete: if isOwner();
+        allow delete: if sentThis();
+      }
     }
 
     // The parts shelf is shared by the whole garage rather than owned by one
     // vehicle: a case of oil gets used on whichever car needs it.
     match /parts/{partId} {
       allow read: if isFamily();
-      allow create, update: if isFamily() && request.resource.data.keys().hasAll(['name', 'quantity'])
+      allow create, update: if isOwner() && request.resource.data.keys().hasAll(['name', 'quantity'])
                              && request.resource.data.name is string
                              && request.resource.data.name.size() > 0
                              && request.resource.data.quantity is number;
-      allow delete: if isFamily();
+      allow delete: if isOwner();
     }
 
     // The garage's own list of service names -- shared the same way the parts
     // shelf is, since a job name isn't owned by one vehicle either.
     match /serviceNames/{nameId} {
       allow read: if isFamily();
-      allow create, update: if isFamily() && request.resource.data.keys().hasAll(['name'])
+      allow create, update: if isOwner() && request.resource.data.keys().hasAll(['name'])
                              && request.resource.data.name is string
                              && request.resource.data.name.size() > 0;
-      allow delete: if isFamily();
+      allow delete: if isOwner();
     }
 
     // A dated log of what's been bought for the shelf. Each entry names the
     // part it restocked, so deleting one can put its quantity back.
     match /purchases/{purchaseId} {
       allow read: if isFamily();
-      allow create, update: if isFamily() && request.resource.data.keys().hasAll(['partId', 'partName', 'quantity'])
+      allow create, update: if isOwner() && request.resource.data.keys().hasAll(['partId', 'partName', 'quantity'])
                              && request.resource.data.partId is string
                              && request.resource.data.partName is string
                              && request.resource.data.quantity is number;
-      allow delete: if isFamily();
+      allow delete: if isOwner();
     }
 
     // Coming Up (and the Service names page) read every vehicle's services,
@@ -76,31 +120,35 @@ service cloud.firestore {
       allow read: if isFamily();
     }
 
-    // Phones and tablets with notifications turned on. The hourly job (see
-    // notify/send.mjs) reads these with no sign-in, the same as the app, so
-    // they're readable too -- but an address here can only be sent to by
-    // whoever holds the private key, which isn't in the database or the repo.
+    // Phones and tablets with notifications turned on, each kept by whoever is
+    // signed in on it. An address here can only be sent to by whoever holds the
+    // private key, which isn't in the database or the repo.
     match /devices/{deviceId} {
+      function isTheirs(data) {
+        return data.get('uid', request.auth.uid) == request.auth.uid;
+      }
       allow read: if isFamily();
       allow create, update: if isFamily() && request.resource.data.keys().hasAll(['endpoint', 'keys', 'timeZone'])
                              && request.resource.data.endpoint is string
                              && request.resource.data.endpoint.matches('https://.*')
                              && request.resource.data.endpoint.size() < 2000
                              && request.resource.data.keys is map
-                             && request.resource.data.timeZone is string;
-      allow delete: if isFamily();
+                             && request.resource.data.timeZone is string
+                             && isTheirs(request.resource.data)
+                             && (resource == null || isOwner() || isTheirs(resource.data));
+      allow delete: if isFamily() && (isOwner() || isTheirs(resource.data));
     }
 
     match /vehicles/{vehicleId} {
       allow read: if isFamily();
-      allow create, update: if isFamily() && request.resource.data.keys().hasAll(['name'])
+      allow create, update: if isOwner() && request.resource.data.keys().hasAll(['name'])
                              && request.resource.data.name is string
                              && request.resource.data.name.size() > 0;
-      allow delete: if isFamily();
+      allow delete: if isOwner();
 
       match /fillups/{fillupId} {
         allow read: if isFamily();
-        allow create, update: if isFamily() && request.resource.data.keys().hasAll(['odometerMiles', 'gallons', 'totalCents', 'fullTank', 'filledOn'])
+        allow create, update: if isOwner() && request.resource.data.keys().hasAll(['odometerMiles', 'gallons', 'totalCents', 'fullTank', 'filledOn'])
                                && request.resource.data.odometerMiles is number
                                && request.resource.data.odometerMiles >= 0
                                && request.resource.data.gallons is number
@@ -109,26 +157,26 @@ service cloud.firestore {
                                && request.resource.data.totalCents >= 0
                                && request.resource.data.fullTank is bool
                                && request.resource.data.filledOn is string;
-        allow delete: if isFamily();
+        allow delete: if isOwner();
       }
 
       // How often each job comes round on this vehicle. Rules, not records --
       // the next-due dates are worked out from the service history.
       match /schedule/{entryId} {
         allow read: if isFamily();
-        allow create, update: if isFamily() && request.resource.data.keys().hasAll(['title'])
+        allow create, update: if isOwner() && request.resource.data.keys().hasAll(['title'])
                                && request.resource.data.title is string
                                && request.resource.data.title.size() > 0
                                && (request.resource.data.everyMiles == null
                                    || request.resource.data.everyMiles is number)
                                && (request.resource.data.everyMonths == null
                                    || request.resource.data.everyMonths is number);
-        allow delete: if isFamily();
+        allow delete: if isOwner();
       }
 
       match /services/{serviceId} {
         allow read: if isFamily();
-        allow create, update: if isFamily() && request.resource.data.keys().hasAll(['title', 'status'])
+        allow create, update: if isOwner() && request.resource.data.keys().hasAll(['title', 'status'])
                                && request.resource.data.title is string
                                && request.resource.data.title.size() > 0
                                && request.resource.data.status in ['scheduled', 'done']
@@ -137,7 +185,7 @@ service cloud.firestore {
                                && (!request.resource.data.keys().hasAny(['items'])
                                    || (request.resource.data.items is list
                                        && request.resource.data.items.size() <= 50));
-        allow delete: if isFamily();
+        allow delete: if isOwner();
 
         // Receipt photos, one per document, stored as a shrunk-down JPEG data
         // URL. The size check is a backstop against something oversized being
@@ -145,12 +193,12 @@ service cloud.firestore {
         // to well under this, and Firestore refuses any document over 1 MiB.
         match /photos/{photoId} {
           allow read: if isFamily();
-          allow create: if isFamily() && request.resource.data.keys().hasAll(['dataUrl'])
+          allow create: if isOwner() && request.resource.data.keys().hasAll(['dataUrl'])
                          && request.resource.data.dataUrl is string
                          && request.resource.data.dataUrl.size() < 900000
                          && request.resource.data.dataUrl.matches('data:image/.*');
           allow update: if false;
-          allow delete: if isFamily();
+          allow delete: if isOwner();
         }
       }
     }
