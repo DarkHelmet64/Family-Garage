@@ -556,7 +556,7 @@ The first one lists everything already waiting. **Not now** in Needs attention
 quiets notifications too.
 
 They're sent by a free job on GitHub, `.github/workflows/notify.yml`. Setting it
-up takes three steps, once:
+up takes two steps, once:
 
 1. Publish the current `firestore.rules` (see below), so devices can be saved.
 2. In the GitHub repository, **Settings > Secrets and variables > Actions > New
@@ -564,25 +564,27 @@ up takes three steps, once:
    of the key in `push-config.js`. To make a new pair, run
    `npx web-push generate-vapid-keys` and replace both halves.
 
-3. Give it a timer. GitHub's own schedule can run hours late or not at all, so
-   a free one such as [cron-job.org](https://cron-job.org) starts the job:
-   - On GitHub, **Settings > Developer settings > Personal access tokens >
-     Fine-grained tokens**, make a token for this repository only, with
-     **Actions: Read and write** and nothing else. It can start this
-     repository's jobs but not read its secrets or change its files. It goes
-     in the timer and nowhere else.
-   - In the timer, every 5 minutes, send a **POST** to
-     `https://api.github.com/repos/OWNER/REPO/actions/workflows/notify.yml/dispatches`
-     with the headers `Authorization: Bearer YOUR-TOKEN` and
-     `Accept: application/vnd.github+json`, and the body
-     `{"ref":"main","inputs":{"test":"false"}}`.
-     GitHub answers 204 (or 200 with the run's details) when it's right.
-   - When the token expires, make a new one and put it in the timer.
+The job runs twice an hour, but GitHub can start it late or skip it. If that's
+not good enough, a timer outside GitHub, such as
+[cron-job.org](https://cron-job.org), can start it instead:
+
+- On GitHub, **Settings > Developer settings > Personal access tokens >
+  Fine-grained tokens**, make a token for this repository only, with
+  **Actions: Read and write** and nothing else. It can start this
+  repository's jobs but not read its secrets or change its files. It goes
+  in the timer and nowhere else.
+- In the timer, every 5 minutes, send a **POST** to
+  `https://api.github.com/repos/OWNER/REPO/actions/workflows/notify.yml/dispatches`
+  with the headers `Authorization: Bearer YOUR-TOKEN` and
+  `Accept: application/vnd.github+json`, and the body
+  `{"ref":"main","inputs":{"test":"false"}}`.
+  GitHub answers 204 (or 200 with the run's details) when it's right.
+- When the token expires, make a new one and put it in the timer.
 
 To test it, **Actions > Notifications > Run workflow** with **Send a test
 notification** ticked. GitHub turns its own schedule off after 60 days without
 a change to the repository, and emails you when it does; **Enable workflow** on
-that same page turns it back on, and the timer needs it on too.
+that same page turns it back on. An outside timer needs it on too.
 
 ## If something won't save
 
@@ -1023,8 +1025,8 @@ There are two kinds of login:
 What's waiting shows at the top of the owner's Garage page, to **Approve**,
 **Decline** or fix first. Until it's approved it counts for nothing: not
 mileage, MPG, due dates or parts. Approving saves it as if the owner had
-entered it. If the owner has notifications on, their devices hear within
-minutes when something new is waiting, between 7 in the morning and 10 at night.
+entered it. If the owner has notifications on, their devices hear on
+the next run when something new is waiting, between 7 in the morning and 10 at night.
 
 What actually protects your records is `firestore.rules`: once published, the
 database answers only the accounts listed there. Until then it's open to anyone who
