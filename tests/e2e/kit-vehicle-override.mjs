@@ -2,7 +2,7 @@
 // job actually takes often aren't -- an oil filter almost never fits two
 // different engines. A vehicle's own schedule entry for that job can carry
 // its own "Parts needed", and that's meant to win over the shared kit
-// wherever the job's name is typed, not just when booked via "Add to list".
+// wherever the job's name is typed, not just when planned from the schedule.
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { launchApp, check, report, startService } from "../helpers/serve.mjs";
@@ -42,7 +42,7 @@ await page.waitForTimeout(400);
 const savedEntry = await page.evaluate(() => window.__db["vehicles/v1/schedule"].find((e) => e.id === "sc1")?.partsNeeded);
 check("v1's own schedule entry saved its own parts", savedEntry?.length === 1 && savedEntry[0].partId === "p2");
 
-// Scheduling an ad hoc job on v1 -- not via "Add to list" -- and typing the
+// Scheduling an ad hoc job on v1 -- not from the schedule -- and typing the
 // exact same name should still find v1's own answer first, ignoring the
 // shared kit entirely rather than mixing the two in.
 await startService(page, base, "Blue Odyssey", "Plan or schedule a service");
