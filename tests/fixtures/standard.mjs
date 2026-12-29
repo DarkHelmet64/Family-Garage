@@ -287,12 +287,15 @@ export const onSnapshot = (ref, onNext, onError) => {
   }
   return stopFrom(next);
 };
+// A slow connection's writes: seen on this device at once, confirmed later.
+const confirmed = () => new Promise((resolve) => (window.__confirmAfter ? setTimeout(resolve, window.__confirmAfter) : resolve()));
 export const addDoc = async (ref, data) => {
   const id = `new${(store.__seq = (store.__seq || 0) + 1)}`;
   logWrite("addDoc", ref.path, id, data);
   rows(ref.path).push({ id, ...data });
   persist();
   notify();
+  await confirmed();
   return { id };
 };
 export const updateDoc = async (ref, patch) => {
@@ -305,12 +308,14 @@ export const updateDoc = async (ref, patch) => {
   }
   persist();
   notify();
+  await confirmed();
 };
 export const deleteDoc = async (ref) => {
   logWrite("deleteDoc", ref.path, ref.id, null);
   store[ref.path] = rows(ref.path).filter((r) => r.id !== ref.id);
   persist();
   notify();
+  await confirmed();
 };
 // A real Firestore Timestamp has a toDate() method; anything reading one
 // back (export, mainly) should see exactly that shape, not a bare null.

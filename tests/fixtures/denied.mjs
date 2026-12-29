@@ -117,6 +117,7 @@ export const getDocs = async (ref) => {
 export const getDoc = async (ref) => docSnapFor(ref.path, ref.id);
 export const onSnapshot = (ref, onNext) => {
   if (ref.kind === "doc") setTimeout(() => onNext(docSnapFor(ref.path, ref.id)), 0);
+  else if (ref.kind === "collectionGroup") setTimeout(() => onNext(groupSnapFor(ref.name, ref.constraints)), 0);
   else setTimeout(() => onNext(snapFor(ref.path, ref.constraints)), 0);
   return () => {};
 };
