@@ -1093,14 +1093,8 @@ input[type="file"] {
   padding-left: 16px;
 }
 
+.badge.booked { background: var(--brand-soft); color: var(--brand-text); }
 .badge.unknown { background: var(--bg); color: var(--muted); }
-
-/* Where the "Add to list" button would be, once the job is already waiting on
-   the vehicle's list -- an answer rather than a second chance to add it. */
-.schedule-list .on-list {
-  font-style: italic;
-  white-space: nowrap;
-}
 
 /* Suggestions ------------------------------------------------------------- */
 
@@ -1516,7 +1510,9 @@ button.chip[aria-pressed="true"] { background: var(--text); border-color: var(--
 
 #due-list { margin-top: 26px; }
 #due-list[hidden] { display: none; }
-#due-list h2 { font-size: 1.05rem; margin: 0 0 10px; }
+#due-list h2 { font-size: 1.05rem; margin: 0; }
+.due-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+#not-due { margin-top: 18px; }
 .service-foot { margin-top: 26px; }
 .service-foot a { color: var(--brand); }
 #open-services.bare { margin-top: 0; padding-top: 0; border-top: 0; }

@@ -455,11 +455,11 @@ typed, so nothing suggests itself here until you've starred it.
 An entry can also say **what it needs off the shelf** — the same "Parts
 needed" picker as everywhere else, set on the entry itself rather than typed in
 fresh each time it comes round. This is only ever a default: set it once on
-"Oil change" and every future **Add to list** for that job carries it straight
+"Oil change" and every future **Plan** for that job carries it straight
 onto the booked record — no prompt, no extra tap, nothing to remember when
 you're standing at the shelf doing the work. The entry itself never touches
-the shelf; it's the booked job's own copy, made the moment it's added to the
-list, that sets the parts aside. See [Parts and
+the shelf; it's the booked job's own copy, made the moment it's
+planned, that sets the parts aside. See [Parts and
 supplies](#parts-and-supplies) for what that means and when it happens.
 
 ### A job you've never logged
@@ -488,17 +488,14 @@ A job done as part of a multi-item visit counts — if your February trip covere
 an oil change, an air filter and brake pads, all three have their own last-done
 date and their own next-due.
 
-**Add to list** on any row — overdue, months off, or never logged — puts it on
-the vehicle's service list as a booked job, so it turns up in the Service
-section, and in **Coming up** once it's overdue or due soon, alongside
-anything you scheduled by hand. That step is deliberate: the schedule is a rule about how often something comes
-round, and the service list is what you've actually committed to. You decide
-what you're doing on Saturday, not the interval, so every job can be added; only
-the pressing ones get the green button. A row already on the list says so
-instead of offering to add a second copy. It's one tap, no questions asked —
-whatever the row already needs off the shelf comes with it, set aside on the
-shelf the moment you tap; see [the service schedule](#the-service-schedule)
-for where that's set.
+This page only holds the rules. Each job says **Overdue**, **Due soon** or **Not
+due yet**, or **Planned** or **Scheduled** once you've acted on it.
+
+Doing one starts on the **Service** page, which lists every vehicle's jobs from
+its schedule: overdue and due soon first, and the rest folded under **Not due
+yet**. **Plan** works on any of them, however far off, and brings the job's
+usual parts or shop with it. A job already planned isn't offered again. **Service
+schedule** there opens a vehicle's schedule.
 
 Once there's more than one job waiting on a vehicle, **🔧 + Service** on the
 Garage screen offers **Log planned jobs as one visit** — see [One visit,
@@ -847,7 +844,7 @@ whatever you actually used.
 A [schedule entry](#the-service-schedule) — the recurring rule itself, not a
 booked job — can carry its own **Parts needed** too, but that one's only ever
 a default. It never touches the shelf on its own; it copies onto a job's own
-list the moment **Add to list** books it. Change the parts on the entry
+list the moment **Plan** adds it. Change the parts on the entry
 afterwards and it's the default for the *next* time that job comes round — a
 job already booked keeps whatever it already set aside, unless you open that
 job itself and change its own list.

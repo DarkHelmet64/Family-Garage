@@ -548,11 +548,13 @@ function renderServiceView() {
       <div id="open-services-body"><p class="loading small">Reading the whole garage…</p></div>
     </section>
     <section id="due-list" hidden>
-      <h2>Due by the schedule</h2>
+      <div class="due-head">
+        <h2>Due by the schedule</h2>
+        <button class="secondary small" data-act="service-schedule">🗓️ Service schedule</button>
+      </div>
       <div id="due-body"></div>
     </section>
-    <p class="hint service-foot">Each vehicle's own schedule, and the jobs it's done, are on its page in
-      the <a href="./">Garage</a>. <a href="?names">Service names</a> keeps the wording the same across vehicles.</p>
+    <p class="hint service-foot">The jobs each vehicle has had done are in <a href="?history">History</a>. <a href="?names">Service names</a> keeps the wording the same across vehicles.</p>
   `;
   mountComingUp(null);
 }
@@ -1442,6 +1444,11 @@ function mountComingUp(vehiclesPromise) {
     } else if (target.dataset.act === "snooze") {
       event.stopPropagation();
       snoozeAttention(state, target.dataset.id);
+    } else if (target.dataset.act === "toggle-not-due") {
+      state.showNotDue = !state.showNotDue;
+      renderOpenServices(state);
+    } else if (target.dataset.act === "service-schedule") {
+      openServiceSchedule(state).catch(reportActionFailure);
     } else if (target.dataset.act === "service-vehicle") {
       const id = target.dataset.id || null;
       state.serviceVehicle = state.serviceVehicle === id ? null : id;
@@ -2188,8 +2195,8 @@ async function handleGarageAction(action, id, state) {
   const ws = await loadVehicleWorkspace(vehicleId);
   if (action === "plan-due" || action === "already-done") {
     const entry = (state.vehicles.find((vehicle) => vehicle.id === vehicleId)?.schedule || []).find((e) => e.id === recordId);
-    const { overdue, soon } = upcomingWork(state.vehicles, { today: new Date() });
-    const row = [...overdue, ...soon].find((candidate) => candidate.vehicleId === vehicleId && candidate.id === recordId);
+    const { overdue, soon, later } = upcomingWork(state.vehicles, { today: new Date() });
+    const row = [...overdue, ...soon, ...later].find((candidate) => candidate.vehicleId === vehicleId && candidate.id === recordId);
     if (!entry) return false;
     // Usually done at a shop: it goes on with that shop, which brings its own
     // parts. Otherwise its usual parts: the vehicle's own schedule entry's, or
@@ -2231,6 +2238,14 @@ function garageReady(state) {
     const wait = () => (state.loaded ? resolve() : setTimeout(wait, 50));
     wait();
   });
+}
+
+// The schedule belongs to one vehicle: the one picked on the page, the only
+// one there is, or asked.
+async function openServiceSchedule(state) {
+  await garageReady(state);
+  const vehicleId = state.serviceVehicle || (await pickVehicle(state, "Service schedule for…"));
+  if (vehicleId) goTo(`?vehicle=${encodeURIComponent(vehicleId)}&schedule&from=service`);
 }
 
 // Everything planned or scheduled across the garage: scheduled first, soonest
@@ -2565,32 +2580,43 @@ function renderDueList(state, shown) {
   const section = document.getElementById("due-list");
   const bodyEl = document.getElementById("due-body");
   if (!section || !bodyEl) return;
-  const { overdue, soon } = upcomingWork(state.vehicles, { today: new Date() });
+  const { overdue, soon, later } = upcomingWork(state.vehicles, { today: new Date() });
   const odometerOf = new Map(state.vehicles.map((vehicle) => [vehicle.id, vehicle.odometerMiles ?? null]));
-  const rows = [...overdue, ...soon].filter((row) => row.source === "schedule" && shown(row.vehicleId));
-  section.hidden = !state.vehicles.length;
-  bodyEl.innerHTML = rows.length
-    ? `<div class="list">${rows
-        .map(
-          (row) => `
+  const due = [...overdue, ...soon].filter((row) => row.source === "schedule" && shown(row.vehicleId));
+  const notDue = later.filter((row) => shown(row.vehicleId));
+  const rowHtml = (row) => {
+    const odometer = odometerOf.get(row.vehicleId) ?? null;
+    const isLater = row.status.key === "scheduled";
+    // One never logged is only counted from the vehicle's model year. Called
+    // overdue, that date is a guess, so it says what's known instead.
+    const when = isLater
+      ? escapeHtml(`${row.neverDone ? "never logged · " : ""}${dueSummary(row, odometer)}`)
+      : row.neverDone
+        ? "never logged"
+        : `<span class="due-${row.status.key}">${escapeHtml(dueSummary(row, odometer))}</span>`;
+    return `
         <div class="row plan-row">
           <div class="row-main">
             <span class="row-title-text">${escapeHtml(row.title)}</span>
-            <span class="row-meta">${escapeHtml(row.vehicleName)} · ${
-              // Its date is only counted from the vehicle's model year, so it
-              // says what's known instead.
-              row.neverDone
-                ? "never logged"
-                : `<span class="due-${row.status.key}">${escapeHtml(dueSummary(row, odometerOf.get(row.vehicleId) ?? null))}</span>`
-            }</span>
+            <span class="row-meta">${escapeHtml(row.vehicleName)} · ${when}</span>
           </div>
           <div class="row-side">
-            <button class="approve small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>
+            <button class="${isLater ? "secondary" : "approve"} small" data-act="plan-due" data-id="${escapeHtml(`${row.vehicleId}|${row.id}`)}">Plan</button>
           </div>
+        </div>`;
+  };
+  section.hidden = !state.vehicles.length;
+  bodyEl.innerHTML =
+    (due.length ? `<div class="list">${due.map(rowHtml).join("")}</div>` : `<p class="empty small">Nothing overdue or due soon.</p>`) +
+    // Folded, so the jobs that can wait don't bury the ones that can't.
+    (notDue.length
+      ? `<div id="not-due">
+          <div class="section-title row-title">Not due yet · ${notDue.length} job${notDue.length === 1 ? "" : "s"}
+            <button class="ghost small" data-act="toggle-not-due" aria-expanded="${!!state.showNotDue}">${state.showNotDue ? "Hide" : "Show"}</button>
+          </div>
+          ${state.showNotDue ? `<div class="list">${notDue.map(rowHtml).join("")}</div>` : ""}
         </div>`
-        )
-        .join("")}</div>`
-    : `<p class="empty small">Nothing overdue or due soon.</p>`;
+      : "");
 }
 
 // ---------------------------------------------------------------------------
@@ -5175,7 +5201,7 @@ const MEMBER_ACTS = [
   "log-fuel", "garage-fillup", "edit-fillup", "history-fillup",
   "garage-service", "log-service", "open-service", "edit-service", "history-service", "complete-service", "done-open", "already-done",
   "edit-part", "edit-plan", "open-schedule", "view-purchases", "vehicle-menu", "open-submission",
-  "toggle-name", "toggle-later", "toggle-history", "toggle-fillups", "show-older-purchases", "service-vehicle",
+  "toggle-name", "toggle-later", "toggle-not-due", "service-schedule", "toggle-history", "toggle-fillups", "show-older-purchases", "service-vehicle",
   "filter-category", "filter-vehicle", "filter-low", "history-vehicle", "history-kind", "history-more",
 ];
 
@@ -6387,7 +6413,11 @@ async function deleteVehicle(state) {
 
 function renderScheduleView(id) {
   $app.innerHTML = `
-    <a class="back-link" href="?vehicle=${encodeURIComponent(id)}">&larr; Back</a>
+    ${
+      new URLSearchParams(location.search).get("from") === "service"
+        ? `<a class="back-link" href="?service">&larr; Service</a>`
+        : `<a class="back-link" href="?vehicle=${encodeURIComponent(id)}">&larr; Back</a>`
+    }
     <div id="schedule-body"><p class="loading">Loading…</p></div>
   `;
 
@@ -6451,7 +6481,12 @@ function scheduleBodyHtml(state) {
     today: new Date(),
     vehicleYear: state.vehicle.year,
   });
-  const onTheList = onListTitles(state.services);
+  const openByTitle = new Map();
+  for (const service of state.services.filter((candidate) => candidate.status !== "done")) {
+    const title = normalizeJob(service.title);
+    // Booked once and planned again: the one with a date is the news.
+    if (!openByTitle.has(title) || isCommitted(service)) openByTitle.set(title, service);
+  }
 
   return `
     <div class="page-head">
@@ -6460,12 +6495,12 @@ function scheduleBodyHtml(state) {
     </div>
     <p class="hint">${escapeHtml(state.vehicle.name)} · ${formatMiles(odometerMiles)} on the odometer.
     How often each job comes round, and when it's next needed. Worked out from what you've
-    logged, so it moves on its own as you log more.</p>
+    logged, so it moves on its own as you log more. To do one, plan it from <a href="?service">Service</a>.</p>
 
     ${
       rows.length
         ? `<div class="list schedule-list">${rows
-            .map((row) => scheduleRowHtml(row, odometerMiles, onTheList, state.parts))
+            .map((row) => scheduleRowHtml(row, odometerMiles, openByTitle, state.parts))
             .join("")}</div>`
         : `<p class="empty small">Nothing set up yet. Add the jobs this vehicle needs on a
            schedule — an oil change every 5,000 miles, an inspection every year — and this page
@@ -6481,7 +6516,7 @@ function intervalText(entry) {
   return parts.join(" or ") || "no interval set";
 }
 
-function scheduleRowHtml(row, odometerMiles, onTheList, parts) {
+function scheduleRowHtml(row, odometerMiles, openByTitle, parts) {
   const lastDone = row.lastDone
     ? `last done ${[
         row.lastDone.servicedOn ? formatISO(row.lastDone.servicedOn) : null,
@@ -6500,15 +6535,10 @@ function scheduleRowHtml(row, odometerMiles, onTheList, parts) {
       ? ""
       : `<span class="row-meta">next: ${escapeHtml(dueSummary(row, odometerMiles))}</span>`;
 
-  // Every job can be added to the list, whether it's overdue or not far off at
-  // all -- you decide what you're doing on Saturday, not the interval. Only the
-  // pressing ones get the green button, so the page still says at a glance
-  // which ones are asking rather than offering.
-  const onList = onTheList.has(normalizeJob(row.title));
-  const pressing = row.status.key === "overdue" || row.status.key === "soon";
-  const action = onList
-    ? `<span class="row-meta on-list">On the list</span>`
-    : `<button class="${pressing ? "approve" : "secondary"} small" data-act="book-plan" data-id="${row.id}">Add to list</button>`;
+  // Already acted on: what's been decided says more than when it's due, which
+  // the line under it still gives.
+  const open = openByTitle.get(normalizeJob(row.title));
+  const badge = !open ? row.status : serviceStage(open) === "scheduled" ? { key: "booked", label: "Scheduled" } : { key: "booked", label: "Planned" };
 
   return `
     <div class="row service-row ${row.status.key} tappable" data-act="edit-plan" data-id="${row.id}">
@@ -6520,15 +6550,13 @@ function scheduleRowHtml(row, odometerMiles, onTheList, parts) {
         ${partsNeededHtml(row, parts)}
       </div>
       <div class="row-side">
-        <span class="badge ${row.status.key}">${escapeHtml(row.status.label)}</span>
-        ${action}
+        <span class="badge ${badge.key}">${escapeHtml(badge.label)}</span>
       </div>
     </div>
   `;
 }
 
-// The jobs already waiting on the vehicle's service list, so the schedule can
-// say "on the list" instead of offering to add a second copy.
+// The jobs a vehicle already has planned or scheduled, so none is planned twice.
 function onListTitles(services) {
   return new Set(
     (services || []).filter((service) => service.status !== "done").map((service) => normalizeJob(service.title))
@@ -6542,8 +6570,6 @@ function handleScheduleAction(action, id, state) {
       return openPlanForm(state, null);
     case "edit-plan":
       return openPlanForm(state, state.schedule.find((entry) => entry.id === id) || null);
-    case "book-plan":
-      return bookPlanEntry(state, id);
     default:
       return null;
   }
@@ -6595,7 +6621,7 @@ async function openPlanForm(state, existing) {
         value: existing?.partsNeeded || [],
         catalogue: partsCatalogue(state),
         vehicleId: state.id,
-        hint: "What this job uses every time it comes round. Add to list carries this over onto the booked job, which sets it aside on the shelf — setting it here doesn't.",
+        hint: "What this job uses every time it comes round. Planning the job brings these with it.",
       },
     ],
     submitLabel: existing ? "Save changes" : "Add it",
@@ -6639,7 +6665,7 @@ async function openPlanForm(state, existing) {
 // could move the row across without reading it all again.
 async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [], shop = null } = {}) {
   if (onListTitles(services).has(normalizeJob(entry.title))) {
-    await openAlertModal(`${entry.title} is already on the service list.`);
+    await openAlertModal(`${entry.title} is already planned.`);
     return null;
   }
 
@@ -6666,23 +6692,8 @@ async function bookScheduleEntry(vehicleId, entry, services, { partsNeeded = [],
   // The schedule entry's parts list is only a default until this moment --
   // booking the job is what sets those parts aside.
   await recomputeSummary(vehicleId);
-  showToast(`${entry.title} added to the service list`);
+  showToast(`${entry.title} planned`);
   return { id: added.id, ...payload };
-}
-
-// One tap, no sheet: everything "Add to list" needs is already decided by the
-// schedule entry itself -- the date or mileage it's due by, and now what it
-// needs off the shelf too, set once on the entry rather than asked again on
-// every occurrence it comes due.
-async function bookPlanEntry(state, id) {
-  const odometerMiles = currentOdometer(state.vehicle, state.fillups, state.services);
-  const row = scheduleRows(state.schedule, state.services, {
-    odometerMiles,
-    today: new Date(),
-    vehicleYear: state.vehicle.year,
-  }).find((entry) => entry.id === id);
-  if (!row) return;
-  await bookScheduleEntry(state.id, row, state.services, { partsNeeded: row.partsNeeded || [] });
 }
 
 // Moves the shelf by the difference between what a record used to book and what

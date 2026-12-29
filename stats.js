@@ -319,7 +319,7 @@ export function serviceStatus(service, { odometerMiles = null, today = new Date(
     (days !== null && days <= SOON_DAYS) || (milesLeft !== null && milesLeft <= SOON_MILES);
   if (soon) return { key: "soon", label: "Due soon", days, milesLeft };
 
-  return { key: "scheduled", label: "Scheduled", days, milesLeft };
+  return { key: "scheduled", label: "Not due yet", days, milesLeft };
 }
 
 // Sorts the most pressing service to the top: overdue first, then due soon,
@@ -786,6 +786,7 @@ export function dateAfterDays(days, today = new Date()) {
 export function upcomingWork(vehicles, { today = new Date() } = {}) {
   const overdue = [];
   const soon = [];
+  const later = [];
 
   for (const vehicle of vehicles) {
     const services = vehicle.services || [];
@@ -869,11 +870,12 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
       }
       entry.status = status;
 
-      // Only what's asking for attention. Work comfortably ahead is real, but
-      // it belongs on the vehicle's own page: a garage screen that lists it
-      // buries the two jobs you actually have to deal with.
+      // Work comfortably ahead is kept apart, so a screen can leave it out or
+      // fold it away: listed with the rest it buries the two jobs you actually
+      // have to deal with.
       if (status.key === "overdue") overdue.push(entry);
       else if (status.key === "soon") soon.push(entry);
+      else if (row.source === "schedule") later.push(entry);
     }
   }
 
@@ -885,7 +887,8 @@ export function upcomingWork(vehicles, { today = new Date() } = {}) {
   // Oldest first among the overdue, which is longest-overdue first.
   overdue.sort(soonestFirst);
   soon.sort(soonestFirst);
-  return { overdue, soon };
+  later.sort(soonestFirst);
+  return { overdue, soon, later };
 }
 
 
