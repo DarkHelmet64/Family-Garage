@@ -2,11 +2,15 @@
 //
 //   npm run check-data
 //
+// Once the database is locked it needs FIREBASE_SERVICE_ACCOUNT set to a
+// service account key (see notify/access.js).
+//
 // The app's own tests run on made-up records, so they can't notice a slip in
 // the real ones. This can: figures that no longer match the records they're
 // worked out from, mileages that don't belong to their dates, impossible
 // prices, duplicates, and links to parts that are gone.
 import { firebaseConfig } from "../firebase-config.js";
+import { accessHeaders } from "../notify/access.js";
 import { computeFuelStats } from "../stats.js";
 import { dataProblems } from "./data-checks.mjs";
 
@@ -26,7 +30,7 @@ async function list(path) {
   const rows = [];
   let token = "";
   do {
-    const response = await fetch(`${BASE}/${path}?pageSize=300${token && `&pageToken=${token}`}`);
+    const response = await fetch(`${BASE}/${path}?pageSize=300${token && `&pageToken=${token}`}`, { headers: accessHeaders() });
     if (!response.ok) throw new Error(`Couldn't read ${path}: ${response.status}`);
     const page = await response.json();
     rows.push(...(page.documents || []).map((doc) => ({ id: doc.name.split("/").pop(), ...record(doc.fields) })));

@@ -31,4 +31,5 @@ jobs:
       - run: node notify/send.mjs
         env:
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           NOTIFY_TEST: ${{ inputs.test || false }}

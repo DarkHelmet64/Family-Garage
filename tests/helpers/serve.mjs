@@ -51,6 +51,11 @@ export async function launchApp(fixturePath, { viewport = { width: 420, height: 
   await ctx.route("https://www.gstatic.com/firebasejs/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/javascript", body: fixtureBody })
   );
+  // Signed in, unless a test says otherwise (see fixtures/auth.mjs).
+  const authBody = readFileSync(path.join(ROOT, "tests", "fixtures", "auth.mjs"), "utf8");
+  await ctx.route("https://www.gstatic.com/firebasejs/**/firebase-auth.js", (route) =>
+    route.fulfill({ status: 200, contentType: "text/javascript", body: authBody })
+  );
   // The app asks the database directly when a page is stuck. Never the real
   // one from here: 204 is an answer it doesn't count as reachable.
   await ctx.route("https://firestore.googleapis.com/**", (route) => route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } }));

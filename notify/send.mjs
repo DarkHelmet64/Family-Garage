@@ -1,5 +1,5 @@
-// Sends the day's notifications. Run by .github/workflows/notify.yml; the
-// database is reached the way the app reaches it, through its public rules.
+// Sends the day's notifications. Run by .github/workflows/notify.yml; see
+// access.js for how it reaches the database.
 //
 // This repository's logs are public, so only counts are printed: never a
 // vehicle, a part, or a device's address.
@@ -8,6 +8,7 @@ import webpush from "web-push";
 import { firebaseConfig } from "../firebase-config.js";
 import { VAPID_PUBLIC_KEY } from "../push-config.js";
 import { historySummary } from "../stats.js";
+import { accessHeaders } from "./access.js";
 import { garageEvents, planForDevice, isDue, localTime } from "./plan.js";
 
 const ROOT = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents`;
@@ -23,7 +24,7 @@ export function decode(value) {
 const decodeFields = (fields = {}) => Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decode(value)]));
 
 async function request(url, options = {}) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(30000), ...options });
+  const response = await fetch(url, { signal: AbortSignal.timeout(30000), ...options, headers: { ...accessHeaders(), ...options.headers } });
   // The address says which record, so it stays out of the message.
   if (!response.ok) throw Object.assign(new Error(`Firestore answered ${response.status}`), { firestoreStatus: response.status });
   return response.json();
@@ -134,7 +135,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (!privateKey) notSetUp("The VAPID_PRIVATE_KEY secret isn't set on this repository.");
   await firestore.devices().catch((err) => {
     if (err.firestoreStatus !== 403) throw err;
-    notSetUp("The published database rules don't cover devices yet.");
+    notSetUp("The database refused: it's locked and the FIREBASE_SERVICE_ACCOUNT secret isn't set, or its rules don't cover devices yet.");
   });
   webpush.setVapidDetails("https://github.com/DarkHelmet64/Family-Garage", VAPID_PUBLIC_KEY, privateKey);
   const counts = await run({

@@ -373,3 +373,8 @@ export const disableNetwork = async () => {
 export const enableNetwork = async () => {
   window.__serverSilent = false;
 };
+export const waitForPendingWrites = async () => {};
+export const terminate = async () => {};
+export const clearIndexedDbPersistence = async () => {
+  window.__cleared = true;
+};

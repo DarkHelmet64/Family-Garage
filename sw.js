@@ -21,6 +21,7 @@ const SHELL_FILES = [
   "xlsx.js",
   "import.js",
   "photos.js",
+  "signin.js",
   "firebase-config.js",
   "push-config.js",
   "manifest.json",

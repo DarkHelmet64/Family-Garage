@@ -46,8 +46,8 @@ centered dialog it always has; it was never meant to fill the width.
   reads an `.xlsx` or `.csv` — fill-ups or service records — and works out the
   columns for itself. See [Importing from a spreadsheet](#importing-from-a-spreadsheet).
 
-There's no PIN or login: anyone with the link can read and write. See the
-security note at the bottom.
+One shared login covers the whole family. See
+[The family login](#the-family-login).
 
 ## One-time setup
 
@@ -74,6 +74,9 @@ security note at the bottom.
    **Create database** (choose any nearby region, "production mode" is fine).
 2. Go to the **Rules** tab and replace the default rules with the contents of
    [`firestore.rules`](./firestore.rules) from this repo, then **Publish**.
+
+These rules let in only the family login, so nothing loads until you've set
+that up: see [The family login](#the-family-login).
 
 ### 3. Host it for free on GitHub Pages
 
@@ -991,17 +994,41 @@ quietly loses its reach. Either way, it doesn't merge *records* on any one
 vehicle — two records with the same name on the same vehicle after a rename or
 a merge are exactly what they were before, just agreeing on what to call it.
 
-## Security note
+## The family login
 
-This app has no server of its own — it's static files talking directly to
-Firestore, which keeps it free and simple. That means anyone with the link can
-read your logs and add to them. There's no password.
+The app asks for one shared email and password, once on each device, and the
+device stays signed in. **More > Sign out on this device** signs it out and
+removes its copy of your records. Safari and the Home Screen app keep separate
+logins, so each asks once.
 
-Treat the link like an unlisted shared document: fine for your own family's
-vehicles, not for anything you'd mind a stranger reading. Don't post it
-publicly. (The repo being public is fine — your data lives in Firebase, not in
-the repo. The Firebase config in `firebase-config.js` is meant to be public;
-Firestore rules, not that config, are what control access.)
+What actually protects your records is `firestore.rules`: once published, the
+database answers only that one account. Until then it's open to anyone who
+finds it, and the sign-in screen offers **Not now**.
+
+Setting it up, in this order so nobody is shut out:
+
+1. In the [Firebase console](https://console.firebase.google.com/), open
+   **Authentication**, press **Get started** if it's there, then under
+   **Sign-in method** turn on **Email/Password** (not the email link).
+2. Under **Users**, press **Add user**. Use an email you can open, since
+   that's where a password reset goes, and a password you use nowhere else.
+   Copy the new user's **User UID**.
+3. In `firestore.rules`, put that UID in place of
+   `PASTE-THE-FAMILY-USER-UID-HERE`. It isn't a secret; the password is, and
+   never goes in this repo.
+4. Sign in on every device you use.
+5. If you use notifications, give the scheduled job its own key. In **Project
+   settings > Service accounts**, press **Generate new private key**. On
+   GitHub, under **Settings > Secrets and variables > Actions**, add a secret
+   named `FIREBASE_SERVICE_ACCOUNT` holding everything in that file, then
+   delete the file: it opens the whole database. Run **Actions >
+   Notifications** as a test to check it.
+6. Publish `firestore.rules` in the console under **Firestore Database >
+   Rules**. Opening the app in a private tab should now ask for the login with
+   no **Not now**.
+
+The repo can stay public. The config in `firebase-config.js` only says where
+the database is.
 
 ## Working offline
 
@@ -1040,8 +1067,7 @@ screen** (or **Install app**).
 **More → ⬇️ Export data**, on the garage screen, downloads everything as one
 JSON file: every vehicle and its services, schedule and fill-ups, the parts
 shelf, the purchase log, and service names. Worth doing before a risky change
-to the Firestore rules, or just now and again, since [there's no
-password](#security-note) standing between this data and a mistake. Receipt
+to the Firestore rules, or just now and again, since a shared login means anyone signed in can change or delete anything. Receipt
 photos aren't included — fetching every service's own photos would multiply
 the reads a lot for what's usually the least essential thing to have
 offline, and they'd make the file large.
@@ -1102,6 +1128,7 @@ on every push and pull request.
 | `app.js` | Screens, forms, and everything that talks to Firestore. |
 | `stats.js` | The MPG, service-due and schedule math, kept free of Firestore and the DOM. |
 | `import.js` | Reading fill-ups or service records out of a spreadsheet: matching columns, checking rows, and the preview before anything is saved. One flow, with a profile per record type. |
+| `signin.js` | The family login: the sign-in screen, and remembering the device. |
 | `photos.js` | Shrinking a photographed receipt down to something that fits beside its record. |
 | — | The parts shelf, what a job uses, and the look-ahead all live in `app.js` and `stats.js` alongside the rest. |
 | `xlsx.js` | A small .xlsx reader — unzips the file and pulls values out of the sheet XML, with no library. |

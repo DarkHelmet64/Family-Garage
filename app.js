@@ -7,6 +7,9 @@ import {
   disableNetwork,
   enableNetwork,
   getDocFromServer,
+  waitForPendingWrites,
+  terminate,
+  clearIndexedDbPersistence,
   collection,
   collectionGroup,
   doc,
@@ -24,6 +27,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js";
 import { firebaseConfig } from "./firebase-config.js";
 import { VAPID_PUBLIC_KEY } from "./push-config.js";
+import { startSignIn, isSignedIn, signOutHere, renderSignIn } from "./signin.js";
 
 import {
   isoToDate,
@@ -95,6 +99,7 @@ import {
 } from "./stats.js";
 
 const app = initializeApp(firebaseConfig);
+const onSignInChange = startSignIn(app);
 
 // Cached locally so the app can still read what it already has -- and queue
 // up writes -- with no signal, which is the usual case standing next to a
@@ -229,9 +234,49 @@ function showPage() {
   $app = fresh;
   shopsElsewhere = null; // worked out for one vehicle's page
   readAddress();
+  if (!isSignedIn() && !sessionFlag(SKIP_SIGN_IN) && !isConfigMissing()) {
+    document.getElementById("tabs")?.remove();
+    document.body.classList.remove("has-tabs");
+    showSignIn(fresh);
+    return;
+  }
   route();
   offerReloadIfStuck(fresh);
   keepConnected();
+}
+
+// Until the database is locked to the family login (see firestore.rules), a
+// device can go on without it, so nobody is shut out while it's being set up.
+const SKIP_SIGN_IN = "skipSignIn";
+
+function showSignIn(page) {
+  renderSignIn(page, {
+    // Anything saved here before there was a login is waiting under no name,
+    // and would go on waiting once there is one.
+    beforeSignIn: () => Promise.race([waitForPendingWrites(db), wait(ANSWER_WITHIN_MS)]).catch(() => {}),
+    stillOpen: async () => (await askDatabase()) === 200,
+    skip: () => {
+      setSessionFlag(SKIP_SIGN_IN);
+      showPage();
+    },
+  });
+}
+
+async function confirmSignOut() {
+  const sent = await Promise.race([waitForPendingWrites(db).then(() => true, () => false), wait(ANSWER_WITHIN_MS).then(() => false)]);
+  const ok = await openConfirmModal({
+    title: "Sign out on this device?",
+    message: sent
+      ? "Your records stay safe online. This device's copy is removed, and you'll need the family password to get back in."
+      : "Some changes made on this device haven't been sent yet, and signing out now loses them. Wait until you have a signal if you can.",
+    confirmLabel: sent ? "Sign out" : "Sign out anyway",
+    danger: !sent,
+  });
+  if (!ok) return;
+  await signOutHere();
+  await terminate(db);
+  await clearIndexedDbPersistence(db).catch((err) => console.warn("Couldn't clear this device's copy", err));
+  location.reload();
 }
 
 document.addEventListener("click", (event) => {
@@ -711,6 +756,7 @@ function openGarageMenu() {
       { value: "export", label: "⬇️ Export data" },
       { value: "repair-jobs", label: "🔧 Fill in which job parts went on" },
       { value: "qr", label: "Show QR code" },
+      ...(isSignedIn() ? [{ value: "sign-out", label: "Sign out on this device" }] : []),
     ],
   }).then((choice) => {
     if (choice === "new") goTo("?new");
@@ -719,6 +765,7 @@ function openGarageMenu() {
     else if (choice === "export") exportAllData().catch(reportActionFailure);
     else if (choice === "repair-jobs") repairPartJobs().catch(reportActionFailure);
     else if (choice === "qr") openQrModal(siteUrl(), "Scan to open Family Garage");
+    else if (choice === "sign-out") confirmSignOut().catch(reportActionFailure);
   });
 }
 
@@ -4981,11 +5028,11 @@ let restarting = null;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Any answer will do, so it asks for a record that doesn't exist. Offline
-// this fails at once, which isn't an answer.
+// Any answer will do, a refusal included, so it asks for a record that
+// doesn't exist. Offline this fails at once, which isn't an answer.
 function serverAnswers() {
   return Promise.race([
-    getDocFromServer(doc(db, "vehicles", "connection-check")).then(() => true, () => false),
+    getDocFromServer(doc(db, "vehicles", "connection-check")).then(() => true, isPermissionDenied),
     wait(ANSWER_WITHIN_MS).then(() => false),
   ]);
 }
@@ -5047,18 +5094,22 @@ function offerReloadIfStuck(page) {
 
 const DIRECT_READ_MS = 5000;
 
-async function databaseReachable() {
+// What the database says to a plain, unsigned request: 200 while it's open to
+// anyone, 403 once it's locked to the family login, null if out of reach.
+async function askDatabase() {
   const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/vehicles?pageSize=1&key=${firebaseConfig.apiKey}`;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), DIRECT_READ_MS);
   try {
-    return (await fetch(url, { cache: "no-store", signal: abort.signal })).status === 200;
+    return (await fetch(url, { cache: "no-store", signal: abort.signal })).status;
   } catch {
-    return false;
+    return null;
   } finally {
     clearTimeout(timer);
   }
 }
+
+const databaseReachable = async () => [200, 403].includes(await askDatabase());
 
 // Remembered until the app is closed. Storage can be blocked altogether.
 function sessionFlag(name) {
@@ -6697,4 +6748,4 @@ async function recomputeSummary(id) {
 }
 
 window.__garageStarted = true;
-showPage();
+onSignInChange(showPage);
