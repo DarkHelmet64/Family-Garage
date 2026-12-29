@@ -51,6 +51,9 @@ export async function launchApp(fixturePath, { viewport = { width: 420, height: 
   await ctx.route("https://www.gstatic.com/firebasejs/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/javascript", body: fixtureBody })
   );
+  // The app asks the database directly when a page is stuck. Never the real
+  // one from here: 204 is an answer it doesn't count as reachable.
+  await ctx.route("https://firestore.googleapis.com/**", (route) => route.fulfill({ status: 204, headers: { "access-control-allow-origin": "*" } }));
   // The QR code library is unrelated to anything under test and only loaded
   // lazily if the QR modal is opened; an empty stub satisfies the import.
   await ctx.route("https://unpkg.com/**", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));

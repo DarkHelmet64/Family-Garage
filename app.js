@@ -11,8 +11,8 @@ import {
   updateDoc,
   deleteDoc,
   getDoc,
-  getDocs,
-  onSnapshot,
+  getDocs as readDocs,
+  onSnapshot as listen,
   serverTimestamp,
   writeBatch,
   increment,
@@ -96,11 +96,14 @@ const app = initializeApp(firebaseConfig);
 // car. Multiple tabs share one cache rather than fighting over it; a browser
 // that can't do IndexedDB at all (private browsing, very old Safari) just
 // gets memory-only, the same as before this existed.
+const SKIP_LOCAL_COPY = "skipLocalCopy"; // see recoverIfStuck
 let db;
 try {
-  db = initializeFirestore(app, {
-    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-  });
+  db = sessionFlag(SKIP_LOCAL_COPY)
+    ? getFirestore(app)
+    : initializeFirestore(app, {
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      });
 } catch (err) {
   console.warn("Offline persistence isn't available here -- falling back to memory-only.", err);
   db = getFirestore(app);
@@ -117,17 +120,119 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-const $app = document.getElementById("app");
+// Which page is showing, read from the address each time it changes.
+let $app = document.getElementById("app");
+let params;
+let vehicleId;
+let isNewVehiclePage;
+let isSchedulePage;
+let isPartsPage;
+let isPurchasesPage;
+let isNamesPage;
+let isServicePage;
+let isHistoryPage;
 
-const params = new URLSearchParams(location.search);
-const vehicleId = params.get("vehicle");
-const isNewVehiclePage = params.has("new");
-const isSchedulePage = params.has("schedule");
-const isPartsPage = params.has("parts");
-const isPurchasesPage = params.has("purchases");
-const isNamesPage = params.has("names");
-const isServicePage = params.has("service");
-const isHistoryPage = params.has("history");
+function readAddress() {
+  params = new URLSearchParams(location.search);
+  vehicleId = params.get("vehicle");
+  isNewVehiclePage = params.has("new");
+  isSchedulePage = params.has("schedule");
+  isPartsPage = params.has("parts");
+  isPurchasesPage = params.has("purchases");
+  isNamesPage = params.has("names");
+  isServicePage = params.has("service");
+  isHistoryPage = params.has("history");
+}
+
+// ---------------------------------------------------------------------------
+// Moving between pages
+//
+// Every page has its own address, but going from one to another doesn't
+// reload: that meant starting the Firebase SDK, reopening the local copy of
+// the database and reconnecting on every tap, which was slow on a phone and
+// gave Safari a fresh chance to stall each time. The page is swapped in place
+// instead, over the one open connection.
+// ---------------------------------------------------------------------------
+
+// An app left open would otherwise never pick up a new version, so once it's
+// been running this long the next tap is a real load.
+const RELOAD_AFTER_MS = 60 * 60 * 1000;
+const startedAt = Date.now();
+
+// What the page on screen is listening to, stopped when it's left.
+const pageListeners = new Set();
+// Whether the database has answered anything since this page was opened.
+let databaseAnswered = false;
+
+function onSnapshot(ref, onNext, onError) {
+  let live = true;
+  const unsubscribe = listen(
+    ref,
+    (snap) => {
+      if (!live) return;
+      databaseAnswered = true;
+      onNext(snap);
+    },
+    (err) => {
+      if (!live) return;
+      databaseAnswered = true;
+      if (onError) onError(err);
+      else console.error("A live read failed", err);
+    }
+  );
+  const stop = () => {
+    live = false;
+    pageListeners.delete(stop);
+    unsubscribe();
+  };
+  pageListeners.add(stop);
+  return stop;
+}
+
+async function getDocs(ref) {
+  const snap = await readDocs(ref);
+  databaseAnswered = true;
+  return snap;
+}
+
+const appFolder = (pathname) => pathname.replace(/index\.html$/, "");
+
+function goTo(href) {
+  const url = new URL(href, location.href);
+  if (Date.now() - startedAt > RELOAD_AFTER_MS && navigator.onLine) {
+    location.assign(url);
+    return;
+  }
+  if (url.href !== location.href) history.pushState(null, "", url);
+  showPage();
+  window.scrollTo(0, 0);
+}
+
+function showPage() {
+  [...pageListeners].forEach((stop) => stop());
+  document.querySelectorAll(".overlay, .suggest-panel").forEach((el) => el.remove());
+  // A fresh element, so the last page's click handlers go with it, and
+  // anything of its still finishing can tell it's no longer on screen.
+  const fresh = $app.cloneNode(false);
+  $app.replaceWith(fresh);
+  $app = fresh;
+  databaseAnswered = false;
+  shopsElsewhere = null; // worked out for one vehicle's page
+  readAddress();
+  route();
+  recoverIfStuck(fresh);
+}
+
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target.closest("a[href]");
+  if (!link || link.target || link.hasAttribute("download")) return;
+  const url = new URL(link.href);
+  if (url.origin !== location.origin || appFolder(url.pathname) !== appFolder(location.pathname)) return;
+  event.preventDefault();
+  goTo(url.href);
+});
+window.addEventListener("popstate", showPage);
 
 // Common services, offered as a datalist so the same wording gets reused across
 // vehicles instead of "Oil change" / "oil chg" / "Oil".
@@ -210,7 +315,14 @@ function currentTab() {
 }
 
 function mountTabs(current) {
-  if (document.getElementById("tabs")) return;
+  const existing = document.getElementById("tabs");
+  if (existing) {
+    existing.querySelectorAll("[data-tab]").forEach((link) => {
+      if (link.dataset.tab === current) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    });
+    return;
+  }
   const nav = document.createElement("nav");
   nav.id = "tabs";
   nav.className = "tabs";
@@ -291,7 +403,7 @@ function renderGarageView() {
     refreshStaleSummaries(vehicles);
     listEl.querySelectorAll(".vehicle-row").forEach((row) => {
       row.addEventListener("click", () => {
-        location.search = `?vehicle=${row.dataset.id}`;
+        goTo(`?vehicle=${row.dataset.id}`);
       });
     });
   }, listEl);
@@ -310,7 +422,6 @@ function watchVehicles(onVehicles, listEl) {
   });
   mountComingUp(firstVehiclesSnapshot);
 
-  offerReloadIfStuck(listEl);
   onSnapshot(
     collection(db, "vehicles"),
     (snap) => {
@@ -591,9 +702,9 @@ function openGarageMenu() {
       { value: "qr", label: "Show QR code" },
     ],
   }).then((choice) => {
-    if (choice === "new") location.search = "?new";
+    if (choice === "new") goTo("?new");
     else if (choice === "notifications") openNotificationSettings().catch(reportActionFailure);
-    else if (choice === "names") location.search = "?names";
+    else if (choice === "names") goTo("?names");
     else if (choice === "export") exportAllData().catch(reportActionFailure);
     else if (choice === "repair-jobs") repairPartJobs().catch(reportActionFailure);
     else if (choice === "qr") openQrModal(siteUrl(), "Scan to open Family Garage");
@@ -842,7 +953,9 @@ function renderServiceNamesView() {
         renderNamesList(state);
       })
       .catch((err) => {
-        document.getElementById("names-list").innerHTML =
+        const listEl = document.getElementById("names-list");
+        if (!listEl) return;
+        listEl.innerHTML =
           `<p class="empty">Couldn't read the whole garage.<br /><span class="hint">${escapeHtml(err.message)}</span></p>`;
       });
 
@@ -885,6 +998,7 @@ function handleNamesAction(action, id, state) {
 function renderNamesList(state) {
   state.report = serviceNameReport(state.vehicles, state.serviceNames);
   const listEl = document.getElementById("names-list");
+  if (!listEl) return;
 
   const header = `
     <div class="section-title row-title">
@@ -1235,6 +1349,7 @@ async function renameServiceEverywhere(vehicles, oldName, newName) {
 function mountComingUp(vehiclesPromise) {
   // Kept here rather than in the DOM so a redraw doesn't fold what's open.
   const state = {
+    page: $app,
     vehicles: [],
     parts: [],
     serviceNames: [],
@@ -1300,7 +1415,9 @@ function mountComingUp(vehiclesPromise) {
     .catch((err) => {
       // A dashboard that can't plan is still a usable dashboard, so this says
       // so in place instead of taking over the screen with an error.
-      document.getElementById("coming-up-body").innerHTML =
+      const bodyEl = document.getElementById("coming-up-body") || document.getElementById("open-services-body");
+      if (!state.page.isConnected || !bodyEl) return;
+      bodyEl.innerHTML =
         `<p class="empty small">Couldn't work out what needs attention.<br /><span class="hint">${escapeHtml(err.message)}</span></p>`;
     });
 }
@@ -1636,7 +1753,7 @@ function drawDueBadges() {
 
 function renderComingUp(state) {
   const bodyEl = document.getElementById("coming-up-body");
-  if (!bodyEl || !state.loaded) return;
+  if (!bodyEl || !state.loaded || !state.page.isConnected) return;
 
   const setAside = setAsideByPart(state.vehicles.flatMap((vehicle) => vehicle.services || []));
   const items = attentionItems({
@@ -2055,7 +2172,7 @@ function garageReady(state) {
 // first, then planned. Each row opens its sheet; the buttons move it on.
 function renderOpenServices(state) {
   const bodyEl = document.getElementById("open-services-body");
-  if (!bodyEl || !state.loaded) return;
+  if (!bodyEl || !state.loaded || !state.page.isConnected) return;
   const vehicles = [...state.vehicles].sort(byVehicleName);
   if (state.serviceVehicle && !vehicles.some((vehicle) => vehicle.id === state.serviceVehicle)) state.serviceVehicle = null;
   const shown = (vehicleId) => !state.serviceVehicle || state.serviceVehicle === vehicleId;
@@ -2433,7 +2550,6 @@ function renderHistoryView() {
     <div id="history-body"><p class="loading">Loading…</p></div>
   `;
   const bodyEl = document.getElementById("history-body");
-  offerReloadIfStuck(bodyEl);
   const state = { vehicles: [], entries: [], vehicle: null, kind: "all", limit: HISTORY_PAGE, loaded: false };
 
   const load = async () => {
@@ -2469,7 +2585,7 @@ function renderHistoryView() {
     entries.sort((a, b) => b.on.localeCompare(a.on) || (b.record.loggedAt || 0) - (a.record.loggedAt || 0));
     state.entries = entries.map((entry) => ({ ...entry, vehicleName: nameOf.get(entry.vehicleId) || entry.record.vehicleName || "" }));
     state.loaded = true;
-    draw();
+    if (bodyEl.isConnected) draw();
   };
 
   const draw = () => {
@@ -2737,7 +2853,6 @@ function renderPartsView() {
   });
 
   const listEl = document.getElementById("parts-list");
-  offerReloadIfStuck(listEl);
 
   // Drawing happens inside snapshot callbacks, where a throw is swallowed by
   // the SDK -- so without this, one malformed record would leave the page on
@@ -3145,7 +3260,7 @@ function handlePartsAction(action, id, state) {
       return part ? openPurchaseForm(part, state, { quantity: short }) : null;
     }
     case "view-purchases":
-      location.search = "?purchases";
+      goTo("?purchases");
       return null;
     default:
       return null;
@@ -4173,7 +4288,7 @@ function renderNewVehicleView() {
       createdAt: serverTimestamp(),
     });
 
-    location.search = `?vehicle=${ref.id}`;
+    goTo(`?vehicle=${ref.id}`);
   });
 }
 
@@ -4540,7 +4655,7 @@ function serviceSuggestions(state) {
 // Shops carry across the driveway in a way service names don't -- the same
 // family takes both cars to the same garage -- so the list is drawn from every
 // vehicle, not just this one. The other vehicles are read once and remembered
-// for the session; this vehicle's own come from live state, so a shop used
+// while this page is open; this vehicle's own come from live state, so a shop used
 // today shows up immediately where it matters most.
 let shopsElsewhere = null;
 
@@ -4741,7 +4856,7 @@ function handleVehicleAction(action, id, state) {
     case "log-service":
       return openAddServiceMenu(state, odometerMiles);
     case "open-schedule":
-      location.search = `?vehicle=${encodeURIComponent(state.id)}&schedule`;
+      goTo(`?vehicle=${encodeURIComponent(state.id)}&schedule`);
       return null;
     case "log-visit":
       return openCompletedServiceForm(state, null, odometerMiles, {
@@ -4834,19 +4949,67 @@ const asList = (value) => (Array.isArray(value) ? value : []);
 
 // What to say when an action fails. A refusal from the database is worth
 // naming, because it has a specific cause and a specific fix.
-// A list still on "Loading…" long after it should have drawn -- the
-// database never answering, which on an iPad home-screen app can mean
-// Safari's local copy of it has stalled -- says so and offers a reload,
-// since a home-screen app has no reload button of its own.
+// A page still on "Loading…" long after it should have drawn. If the
+// database hasn't answered at all, yet answers when asked directly, it's this
+// device's local copy that has stalled (Safari's can), so the app starts once
+// more without it, until it's next closed. Anything saved offline stays in
+// the local copy and is sent the next time the app opens normally. Otherwise
+// it says so and offers a reload, since a home-screen app has no reload
+// button of its own.
+const RECOVER_AFTER_MS = 8000;
 const STUCK_AFTER_MS = 15000;
-function offerReloadIfStuck(el) {
+const DIRECT_READ_MS = 5000;
+
+function recoverIfStuck(page) {
+  const waiting = () => (page.isConnected ? [...page.querySelectorAll(".loading")].filter((el) => el.offsetParent) : []);
+  setTimeout(async () => {
+    if (!waiting().length || databaseAnswered || sessionFlag(SKIP_LOCAL_COPY)) return;
+    if (!(await databaseReachable())) return;
+    // Checked again: it may have answered meanwhile, and a sheet someone is
+    // filling in isn't worth losing.
+    if (!waiting().length || databaseAnswered || document.querySelector(".overlay")) return;
+    if (setSessionFlag(SKIP_LOCAL_COPY)) location.reload();
+  }, RECOVER_AFTER_MS);
   setTimeout(() => {
-    if (!el.isConnected || !el.querySelector(".loading")) return;
-    el.innerHTML = `<p class="empty">This is taking longer than it should.<br />
+    for (const el of waiting()) {
+      const holder = el.parentElement;
+      holder.innerHTML = `<p class="empty">This is taking longer than it should.<br />
       <span class="hint">Check your connection. If it keeps happening, close the app fully and open it again.</span></p>
       <div class="action-row"><button type="button" class="secondary" data-reload>Reload</button></div>`;
-    el.querySelector("[data-reload]").addEventListener("click", () => location.reload());
+      holder.querySelector("[data-reload]").addEventListener("click", () => location.reload());
+    }
   }, STUCK_AFTER_MS);
+}
+
+async function databaseReachable() {
+  const url = `https://firestore.googleapis.com/v1/projects/${firebaseConfig.projectId}/databases/(default)/documents/vehicles?pageSize=1&key=${firebaseConfig.apiKey}`;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), DIRECT_READ_MS);
+  try {
+    return (await fetch(url, { cache: "no-store", signal: abort.signal })).status === 200;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Remembered until the app is closed. Storage can be blocked altogether.
+function sessionFlag(name) {
+  try {
+    return sessionStorage.getItem(name) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setSessionFlag(name) {
+  try {
+    sessionStorage.setItem(name, "1");
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function reportActionFailure(err) {
@@ -5795,7 +5958,7 @@ async function deleteVehicle(state) {
   }
   batch.delete(doc(db, "vehicles", state.id));
   await batch.commit();
-  location.search = "";
+  goTo("./");
 }
 
 // ---------------------------------------------------------------------------
@@ -6425,4 +6588,4 @@ async function recomputeSummary(id) {
 }
 
 window.__garageStarted = true;
-route();
+showPage();

@@ -20,6 +20,10 @@
   <meta name="apple-mobile-web-app-title" content="Garage" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="stylesheet" href="style.css" />
+  <!-- Fetched alongside app.js rather than only once it has arrived and asked
+       for them. The versions must match the ones app.js imports. -->
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-app.js" />
+  <link rel="modulepreload" href="https://www.gstatic.com/firebasejs/12.19.0/firebase-firestore.js" />
 </head>
 <body>
   <div id="app">
