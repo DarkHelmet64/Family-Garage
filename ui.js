@@ -52,6 +52,54 @@ export async function copyToClipboard(text) {
   textarea.remove();
 }
 
+// While a sheet is open the page behind it is held still: on an iPhone or iPad
+// a drag that reaches the end of the sheet, or starts beside it, otherwise
+// moves the page instead. Holding the body in place is the one way Safari
+// respects with its keyboard up. Sheets are taken off in many places, so this
+// watches for them coming and going rather than being told.
+let heldAt = null;
+
+function holdPage() {
+  const open = !!document.querySelector("body > .overlay");
+  if (open === (heldAt !== null)) return;
+  if (open) {
+    heldAt = { y: window.scrollY, href: location.href };
+    document.body.style.top = `${-heldAt.y}px`;
+    document.body.classList.add("sheet-open");
+    fitSheet();
+  } else {
+    const { y, href } = heldAt;
+    heldAt = null;
+    document.body.classList.remove("sheet-open");
+    document.body.style.top = "";
+    // Back where it was, unless the sheet led to another page.
+    window.scrollTo(0, href === location.href ? y : 0);
+  }
+}
+
+// The keyboard covers the bottom of the screen without making it any shorter,
+// so a sheet is fitted to what can still be seen above it. Zooming in changes
+// the same numbers, and isn't a reason to shrink the sheet.
+const view = window.visualViewport;
+function fitSheet() {
+  if (!view || heldAt === null) return;
+  const zoomed = view.scale > 1.01;
+  const style = document.documentElement.style;
+  style.setProperty("--view-top", zoomed ? "0px" : `${Math.round(view.offsetTop)}px`);
+  style.setProperty("--view-height", zoomed ? "100%" : `${Math.round(view.height)}px`);
+  const field = document.activeElement;
+  if (!zoomed && field?.closest?.(".modal")) field.scrollIntoView({ block: "nearest" });
+}
+if (view) {
+  view.addEventListener("resize", fitSheet);
+  // Following the keyboard's own nudge of the page, not a drag of the sheet.
+  view.addEventListener("scroll", () => {
+    if (heldAt === null || view.scale > 1.01) return;
+    document.documentElement.style.setProperty("--view-top", `${Math.round(view.offsetTop)}px`);
+  });
+}
+new MutationObserver(holdPage).observe(document.body, { childList: true });
+
 export function buildModal(innerHtml, { onDismiss } = {}) {
   const overlay = document.createElement("div");
   overlay.className = "overlay";
@@ -339,7 +387,10 @@ export function openFormModal({ title, hint, fields, submitLabel = "Save", valid
     const first = [...overlay.querySelectorAll("[data-field]")].find(
       (el) => el.type !== "checkbox" && el.tagName !== "SELECT"
     );
-    if (first) {
+    // On a touch screen that brings up the keyboard, over half the sheet, so
+    // only when that field is waiting to be filled in.
+    const touch = window.matchMedia("(pointer: coarse)").matches;
+    if (first && !(touch && first.value)) {
       // Focus the first field without its suggestions springing open: a sheet
       // that opens with a dropdown already covering it hides the form before
       // anyone has asked for help.
@@ -819,10 +870,12 @@ export function attachSuggest(input, suggestions) {
     // the sheet, and a dropdown lying over Save and Cancel would leave someone
     // unable to finish what they were typing.
     const actions = input.closest(".modal") && input.closest(".modal").querySelector(".modal-actions");
-    const floor = actions ? Math.min(actions.getBoundingClientRect().top, window.innerHeight) : window.innerHeight;
+    const ceiling = view && view.scale <= 1.01 ? view.offsetTop : 0;
+    const bottom = view && view.scale <= 1.01 ? view.offsetTop + view.height : window.innerHeight;
+    const floor = actions ? Math.min(actions.getBoundingClientRect().top, bottom) : bottom;
 
     const roomBelow = floor - rect.bottom - 10;
-    const roomAbove = rect.top - 10;
+    const roomAbove = rect.top - ceiling - 10;
     // Below by default; above when there's more room there -- which on a phone
     // is wherever the keyboard has pushed the field.
     const goBelow = roomBelow >= 150 || roomBelow >= roomAbove;
