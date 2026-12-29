@@ -8,7 +8,7 @@ import { check, report } from "../helpers/serve.mjs";
 const rules = readFileSync(new URL("../../firestore.rules", import.meta.url), "utf8").replace(/\/\/.*$/gm, "");
 const allows = rules.match(/allow [^;]+;/g);
 check("every rule asks for the family login", allows.length > 20 && allows.every((rule) => /: if (isFamily\(\)( && [^|]*(\([^]*)?)?|false);$/.test(rule)));
-check("the login is one named account, not just anyone signed in", /request\.auth != null && request\.auth\.uid == '[^']+'/.test(rules));
+check("only named accounts get in, not just anyone signed in", /return request\.auth != null && request\.auth\.uid in \[\s*'\w{28}'(,\s*'\w{28}')*\s*\];/.test(rules));
 
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const key = { client_email: "job@example.iam.gserviceaccount.com", private_key_id: "k1", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) };

@@ -14,12 +14,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Only the family's one shared login gets in. Its User UID is shown in the
-    // Firebase console under Authentication > Users; it isn't a secret. Being
-    // signed in isn't enough on its own, since anyone can ask Firebase to
-    // make them an account.
+    // Only the family's logins get in, each with the same full access. Their
+    // User UIDs are shown in the Firebase console under Authentication >
+    // Users; they aren't secret. Being signed in isn't enough on its own,
+    // since anyone can ask Firebase to make them an account.
     function isFamily() {
-      return request.auth != null && request.auth.uid == 'RgdrVXUcZRRC884Xbms7ixqmzqE2';
+      return request.auth != null && request.auth.uid in [
+        'RgdrVXUcZRRC884Xbms7ixqmzqE2',
+        '6ZCVJBYGI9XbyTYEUAAoNEsdDRl2'
+      ];
     }
 
     // The parts shelf is shared by the whole garage rather than owned by one
