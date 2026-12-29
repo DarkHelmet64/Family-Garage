@@ -433,6 +433,8 @@ button:disabled { opacity: 0.5; cursor: default; }
   margin: 4px 0 6px;
 }
 
+.action-row [hidden] { display: none; }
+
 .action-row button, .action-row .btn { flex: 1; }
 
 .fuel-btn { background: var(--fuel); }

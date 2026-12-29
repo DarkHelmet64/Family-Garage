@@ -172,7 +172,7 @@ errors.push(...recovers.errors, ...offline.errors);
 
 // Preloading a version other than the one imported would download both.
 const sdk = (text) => [...new Set(text.match(/firebasejs\/[\d.]+\/firebase-\w+\.js/g))].sort().join();
-check("index.html preloads the same Firebase files app.js imports", sdk(root("index.html")) === sdk(root("app.js")));
+check("index.html preloads the same Firebase files app.js imports", sdk(root("index.html")) === sdk(root("app.js") + root("signin.js")));
 
 await Promise.all([close(), recovers.close(), offline.close()]);
 report(errors);

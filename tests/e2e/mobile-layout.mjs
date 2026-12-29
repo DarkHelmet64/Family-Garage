@@ -28,11 +28,15 @@ const base = `http://127.0.0.1:${server.address().port}/`;
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH || undefined });
 const errors = [];
 const fixtureBody = readFileSync(FIXTURE, "utf8");
+const authBody = readFileSync(path.join(ROOT, "tests", "fixtures", "auth.mjs"), "utf8");
 
 const noOverflow = async (label, url, width, waitFor) => {
   const ctx = await browser.newContext({ viewport: { width, height: 800 } });
   await ctx.route("https://www.gstatic.com/firebasejs/**", (route) =>
     route.fulfill({ status: 200, contentType: "text/javascript", body: fixtureBody })
+  );
+  await ctx.route("https://www.gstatic.com/firebasejs/**/firebase-auth.js", (route) =>
+    route.fulfill({ status: 200, contentType: "text/javascript", body: authBody })
   );
   await ctx.route("https://unpkg.com/**", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   const page = await ctx.newPage();
