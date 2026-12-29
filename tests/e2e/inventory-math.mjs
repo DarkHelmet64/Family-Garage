@@ -78,6 +78,13 @@ await page.waitForFunction(() => window.__db.purchases.some((p) => p.partId === 
 await page.waitForTimeout(150);
 check("adding them changes no counts, and the line goes", (await counts()) === was && !(await starts.count()));
 
+// Leaving before the check has finished: it has nothing left to draw on.
+await page.addInitScript(() => { window.__latency = 400; });
+await page.goto(`${base}?parts`);
+await page.waitForFunction(() => window.__reads?.getDocs.purchases || document.querySelector(".part-row"));
+await page.evaluate(() => document.querySelector('#tabs [data-tab="history"]').click());
+await page.waitForTimeout(1300);
+
 check("no page errors", errors.length === 0);
 await close();
 report(errors);

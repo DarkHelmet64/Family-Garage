@@ -3083,6 +3083,8 @@ function renderPartsView() {
   // the SDK -- so without this, one malformed record would leave the page on
   // "Loading…" forever with nothing to say why. Say it in place instead.
   const draw = () => {
+    // Something that finished after the page was left.
+    if (!listEl.isConnected) return;
     try {
       drawParts(listEl, state);
     } catch (err) {
