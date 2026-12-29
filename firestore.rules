@@ -19,7 +19,7 @@ service cloud.firestore {
     // signed in isn't enough on its own, since anyone can ask Firebase to
     // make them an account.
     function isFamily() {
-      return request.auth != null && request.auth.uid == 'PASTE-THE-FAMILY-USER-UID-HERE';
+      return request.auth != null && request.auth.uid == 'RgdrVXUcZRRC884Xbms7ixqmzqE2';
     }
 
     // The parts shelf is shared by the whole garage rather than owned by one

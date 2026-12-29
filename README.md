@@ -1013,9 +1013,9 @@ Setting it up, in this order so nobody is shut out:
 2. Under **Users**, press **Add user**. Use an email you can open, since
    that's where a password reset goes, and a password you use nowhere else.
    Copy the new user's **User UID**.
-3. In `firestore.rules`, put that UID in place of
-   `PASTE-THE-FAMILY-USER-UID-HERE`. It isn't a secret; the password is, and
-   never goes in this repo.
+3. In `firestore.rules`, `isFamily()` names the one account let in. Put your
+   UID there in place of this family's. It isn't a secret; the password is,
+   and never goes in this repo.
 4. Sign in on every device you use.
 5. If you use notifications, give the scheduled job its own key. In **Project
    settings > Service accounts**, press **Generate new private key**. On
