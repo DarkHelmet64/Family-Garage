@@ -192,3 +192,16 @@ export const terminate = async () => {};
 export const clearIndexedDbPersistence = async () => {
   window.__cleared = true;
 };
+
+// This device's own copy: there even when the server says nothing, unless a
+// test says it was never made.
+export const getDocsFromCache = async (ref) => {
+  if (window.__neverAnswer) return new Promise(() => {});
+  if (window.__noLocalCopy) return { docs: [], empty: true, size: 0, metadata: { fromCache: true }, forEach() {} };
+  return (ref.kind === "collectionGroup" ? groupSnapFor(ref.name, ref.constraints) : snapFor(ref.path, ref.constraints));
+};
+export const getDocFromCache = async (ref) => {
+  if (window.__neverAnswer) return new Promise(() => {});
+  if (window.__noLocalCopy) throw new Error("Failed to get document from cache.");
+  return docSnapFor(ref.path, ref.id);
+};

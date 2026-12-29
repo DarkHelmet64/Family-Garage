@@ -7,6 +7,8 @@ import {
   disableNetwork,
   enableNetwork,
   getDocFromServer,
+  getDocFromCache,
+  getDocsFromCache,
   waitForPendingWrites,
   terminate,
   clearIndexedDbPersistence,
@@ -215,6 +217,77 @@ async function getDocs(ref) {
   return readDocs(ref);
 }
 
+// For getting something on screen: when the server hasn't answered in a
+// moment, what this device already has does instead. Nothing found there
+// means waiting on, as before. Never for working out what gets saved: the
+// copy can be missing records nobody has looked at on this device.
+const SOON_MS = 1500;
+
+function orOwnCopy(fromServer, readCopy, isEmpty) {
+  return new Promise((resolve, reject) => {
+    fromServer.then(resolve, reject);
+    wait(SOON_MS)
+      .then(readCopy)
+      .then((copy) => !isEmpty(copy) && resolve(copy))
+      .catch(() => {});
+  });
+}
+const getDocsSoon = (ref) => orOwnCopy(getDocs(ref), () => getDocsFromCache(ref), (snap) => snap.empty);
+const getDocSoon = (ref) => orOwnCopy(getDoc(ref), () => getDocFromCache(ref), (snap) => !snap.exists());
+
+// A tap that has to wait for its records says so, rather than doing nothing.
+// The sheet it shows also takes any further taps, which otherwise each opened
+// their own once the answer came. Cancelled, or with the page left by then,
+// what was tapped is dropped instead of opening over something else.
+const SHOW_WAIT_MS = 150;
+let waitingFor = null;
+
+class Dropped extends Error {}
+window.addEventListener("unhandledrejection", (event) => {
+  if (event.reason instanceof Dropped) event.preventDefault();
+});
+
+async function whileOpening(work) {
+  if (waitingFor) throw new Dropped();
+  const token = (waitingFor = {});
+  const page = $app;
+  let sheet = null;
+  let slow = null;
+  let drop;
+  const dropped = new Promise((_resolve, reject) => {
+    drop = () => reject(new Dropped());
+  });
+  dropped.catch(() => {});
+  token.drop = drop;
+  const show = setTimeout(() => {
+    sheet = buildModal(
+      `<p class="opening" role="status">Opening…</p>
+      <div class="modal-actions"><button type="button" class="secondary" data-cancel>Cancel</button></div>`,
+      { onDismiss: drop }
+    );
+    sheet.classList.add("waiting");
+    sheet.querySelector("[data-cancel]").addEventListener("click", drop);
+    keepConnected();
+    slow = setTimeout(() => {
+      sheet.querySelector(".opening").textContent = "This is taking longer than it should. Check your connection, or reload.";
+      sheet
+        .querySelector(".modal-actions")
+        .insertAdjacentHTML("beforeend", `<button type="button" data-reload>Reload</button>`);
+      sheet.querySelector("[data-reload]").addEventListener("click", () => location.reload());
+    }, STUCK_AFTER_MS);
+  }, SHOW_WAIT_MS);
+  try {
+    const result = await Promise.race([work, dropped]);
+    if (!page.isConnected) throw new Dropped();
+    return result;
+  } finally {
+    clearTimeout(show);
+    clearTimeout(slow);
+    sheet?.remove();
+    if (waitingFor === token) waitingFor = null;
+  }
+}
+
 const appFolder = (pathname) => pathname.replace(/index\.html$/, "");
 
 function goTo(href) {
@@ -229,6 +302,7 @@ function goTo(href) {
 }
 
 function showPage() {
+  waitingFor?.drop();
   [...pageListeners].forEach((stop) => stop());
   document.querySelectorAll(".overlay, .suggest-panel").forEach((el) => el.remove());
   // A fresh element, so the last page's click handlers go with it, and
@@ -236,7 +310,7 @@ function showPage() {
   const fresh = $app.cloneNode(false);
   $app.replaceWith(fresh);
   $app = fresh;
-  shopsElsewhere = null; // worked out for one vehicle's page
+  shopsElsewhere = shopsReading = null; // worked out for one vehicle's page
   readAddress();
   limitToMember(isMember(userId()));
   if (!isSignedIn() && !sessionFlag(SKIP_SIGN_IN) && !isConfigMissing()) {
@@ -2135,14 +2209,17 @@ async function openAddRulesForm(vehicle) {
 
 // What a service or fill-up sheet needs of one vehicle, read once: the same
 // shape the vehicle page keeps live.
-async function loadVehicleWorkspace(id) {
+const loadVehicleWorkspace = (id) => whileOpening(readVehicleWorkspace(id));
+
+async function readVehicleWorkspace(id) {
   const [vehicleSnap, fillupSnap, serviceSnap, partSnap, nameSnap, booked] = await Promise.all([
-    getDoc(doc(db, "vehicles", id)),
-    getDocs(collection(db, "vehicles", id, "fillups")),
-    getDocs(collection(db, "vehicles", id, "services")),
-    getDocs(collection(db, "parts")),
-    getDocs(collection(db, "serviceNames")).catch(() => ({ docs: [] })),
-    getBookedServices().catch(() => []),
+    getDocSoon(doc(db, "vehicles", id)),
+    getDocsSoon(collection(db, "vehicles", id, "fillups")),
+    getDocsSoon(collection(db, "vehicles", id, "services")),
+    getDocsSoon(collection(db, "parts")),
+    // Only niceties, so an empty answer from the copy will do for these.
+    orOwnCopy(getDocs(collection(db, "serviceNames")), () => getDocsFromCache(collection(db, "serviceNames")), () => false).catch(() => ({ docs: [] })),
+    orOwnCopy(getBookedServices(), async () => withVehicle(await getDocsFromCache(bookedServices())), () => false).catch(() => []),
   ]);
   if (!vehicleSnap.exists()) throw new Error("That vehicle doesn't exist any more.");
   const parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -2175,6 +2252,8 @@ async function pickVehicle(state, title) {
 // Returns false when nothing was started, so the garage needn't re-read.
 async function handleGarageAction(action, id, state) {
   await garageReady(state);
+  // A tap can land just before the pop-up it opened covers the button.
+  if (document.querySelector(".overlay")) return false;
   if (action === "garage-fillup") {
     // A vehicle card's own fuel button says which; anywhere else asks.
     const vehicleId = id || (await pickVehicle(state, "Log a fill-up for…"));
@@ -2273,10 +2352,15 @@ async function handleGarageAction(action, id, state) {
 // The garage's own read has to have landed before a vehicle can be picked.
 function garageReady(state) {
   if (state.loaded) return Promise.resolve();
-  return new Promise((resolve) => {
-    const wait = () => (state.loaded ? resolve() : setTimeout(wait, 50));
-    wait();
-  });
+  return whileOpening(
+    new Promise((resolve) => {
+      const look = () => {
+        if (state.loaded) resolve();
+        else if (state.page.isConnected) setTimeout(look, 50);
+      };
+      look();
+    })
+  );
 }
 
 // The schedule belongs to one vehicle: the one picked on the page, the only
@@ -4796,6 +4880,8 @@ function serviceSuggestions(state) {
 // while this page is open; this vehicle's own come from live state, so a shop used
 // today shows up immediately where it matters most.
 let shopsElsewhere = null;
+let shopsReading = null;
+const SHOPS_WITHIN_MS = 300;
 
 async function knownShops(state) {
   const out = [];
@@ -4809,23 +4895,33 @@ async function knownShops(state) {
     .sort((a, b) => String(b.servicedOn || "").localeCompare(String(a.servicedOn || "")))
     .forEach((record) => add(record.shop));
 
+  // Only suggestions, so a sheet doesn't wait long for them. Still on their
+  // way, they're there for the next one.
   if (!shopsElsewhere) {
-    try {
-      const vehicles = await getDocs(collection(db, "vehicles"));
-      const lists = await Promise.all(
-        vehicles.docs
-          .filter((vehicle) => vehicle.id !== state.id)
-          .map((vehicle) => getDocs(collection(db, "vehicles", vehicle.id, "services")))
-      );
-      shopsElsewhere = lists.flatMap((snap) => snap.docs.map((docSnap) => docSnap.data().shop)).filter(Boolean);
-    } catch (err) {
-      // Not worth failing the sheet over: the list is just shorter.
-      console.warn("Couldn't read shops from the other vehicles", err);
-      shopsElsewhere = [];
-    }
+    shopsReading ||= readShopsElsewhere(state.id).then((shops) => {
+      shopsElsewhere = shops;
+      shopsReading = null;
+    });
+    await Promise.race([shopsReading, wait(SHOPS_WITHIN_MS)]);
   }
-  shopsElsewhere.forEach(add);
+  (shopsElsewhere || []).forEach(add);
   return out;
+}
+
+async function readShopsElsewhere(id) {
+  try {
+    const vehicles = await getDocs(collection(db, "vehicles"));
+    const lists = await Promise.all(
+      vehicles.docs
+        .filter((vehicle) => vehicle.id !== id)
+        .map((vehicle) => getDocs(collection(db, "vehicles", vehicle.id, "services")))
+    );
+    return lists.flatMap((snap) => snap.docs.map((docSnap) => docSnap.data().shop)).filter(Boolean);
+  } catch (err) {
+    // Not worth failing the sheet over: the list is just shorter.
+    console.warn("Couldn't read shops from the other vehicles", err);
+    return [];
+  }
 }
 
 // Records saved while a visit was named after its first job plus a count get
@@ -5149,7 +5245,7 @@ async function checkConnection() {
   if (document.hidden || sessionFlag(SKIP_LOCAL_COPY) || !(await databaseReachable())) return;
   // A sheet someone is filling in isn't worth losing; the next page or the
   // next return to the app checks again.
-  if (document.querySelector(".overlay") || isNewVehiclePage) return;
+  if (document.querySelector(".overlay:not(.waiting)") || isNewVehiclePage) return;
   if (setSessionFlag(SKIP_LOCAL_COPY)) location.reload();
 }
 
@@ -5211,6 +5307,7 @@ function setSessionFlag(name) {
 }
 
 function reportActionFailure(err) {
+  if (err instanceof Dropped) return undefined;
   console.error(err);
   return openAlertModal(
     isPermissionDenied(err)
@@ -5385,7 +5482,7 @@ function watchSubmissions(section) {
 
 async function openSubmission(row) {
   const sending = isMember(userId());
-  const [ws, photos] = await Promise.all([loadVehicleWorkspace(row.vehicleId), loadSentPhotos(row.id)]);
+  const [ws, photos] = await whileOpening(Promise.all([readVehicleWorkspace(row.vehicleId), loadSentPhotos(row.id)]));
   const record = row.recordId ? (row.kind === "fillup" ? ws.fillups : ws.services).find((candidate) => candidate.id === row.recordId) || null : null;
   const gone = !!row.recordId && !record;
   const facts = submissionFacts(row, record);
@@ -5895,11 +5992,11 @@ async function openCompletedServiceForm(state, existing, odometerMiles, { comple
     preset = attaching.preset;
   }
   const isEditingDone = existing && existing.status === "done";
-  const [{ photos: existingPhotos, error: photoError }, shops, combiningPhotos] = await Promise.all([
+  const [{ photos: existingPhotos, error: photoError }, shops, combiningPhotos] = await whileOpening(Promise.all([
     existing ? loadServicePhotos(state.id, existing.id) : { photos: [], error: null },
     knownShops(state),
     combining || attaching ? Promise.all((combining || folding).map((record) => loadServicePhotos(state.id, record.id))) : [],
-  ]);
+  ]));
   // Photos already on a record being merged in read as if they were already on
   // this one -- stripped of their old id, so saving writes them fresh under
   // this record instead of trying to update someone else's document.
