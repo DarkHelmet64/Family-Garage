@@ -162,7 +162,7 @@ const constrain = (snap, constraints) => {
 const snapFor = (path, constraints) => constrain(rawSnapFor(path), constraints);
 const groupSnapFor = (name, constraints) => constrain(rawGroupSnapFor(name), constraints);
 const notify = () =>
-  listeners.forEach((l) => {
+  [...listeners].forEach((l) => {
     if (l.type === "doc") l.cb(docSnapFor(l.path, l.id));
     else if (l.type === "collectionGroup") l.cb(groupSnapFor(l.name, l.constraints));
     else l.cb(snapFor(l.path, l.constraints));
@@ -212,6 +212,7 @@ const logWrite = (kind, path, id, patch) => writeLog.push({ kind, path, id, keys
 if (typeof window !== "undefined") {
   window.__db = store;
   window.__reads = reads;
+  window.__listeners = listeners;
   window.__writeLog = writeLog;
   window.__clearWriteLog = () => {
     writeLog.length = 0;
@@ -219,7 +220,11 @@ if (typeof window !== "undefined") {
 }
 
 export const initializeApp = () => ({});
-export const getFirestore = () => ({});
+export const getFirestore = () => {
+  // No local copy: what a stalled one is replaced with (see recoverIfStuck).
+  if (typeof window !== "undefined") window.__withoutLocalCopy = true;
+  return {};
+};
 export const initializeFirestore = () => ({});
 export const persistentLocalCache = (opts) => opts;
 export const persistentMultipleTabManager = () => ({});
@@ -231,6 +236,7 @@ export const where = (field, op, value) => ({ type: "where", field, op, value })
 export const orderBy = (field, dir = "asc") => ({ type: "orderBy", field, dir });
 export const limit = (n) => ({ type: "limit", n });
 export const getDocs = async (ref) => {
+  if (typeof window !== "undefined" && window.__neverAnswer) return new Promise(() => {});
   if (ref.kind === "collectionGroup") {
     count("getDocs", `collectionGroup:${ref.name}`, ref.constraints);
     return groupSnapFor(ref.name, ref.constraints);
@@ -252,11 +258,20 @@ export const onSnapshot = (ref, onNext, onError) => {
     setTimeout(() => onError?.({ code: "failed-precondition", message: "The query requires an index." }), 0);
     return () => {};
   }
+  // Unsubscribing really stops it, so a test can count what's still listening.
+  const stopFrom = (length) => {
+    const listener = listeners[length];
+    return () => {
+      const at = listeners.indexOf(listener);
+      if (at >= 0) listeners.splice(at, 1);
+    };
+  };
+  const next = listeners.length;
   if (ref.kind === "collectionGroup") {
     count("onSnapshot", `collectionGroup:${ref.name}`, ref.constraints);
     listeners.push({ type: "collectionGroup", name: ref.name, constraints: ref.constraints, cb: onNext });
     setTimeout(() => onNext(groupSnapFor(ref.name, ref.constraints)), 0);
-    return () => {};
+    return stopFrom(next);
   }
   count("onSnapshot", ref.path, ref.constraints);
   if (ref.kind === "doc") {
@@ -266,7 +281,7 @@ export const onSnapshot = (ref, onNext, onError) => {
     listeners.push({ type: "collection", path: ref.path, constraints: ref.constraints, cb: onNext });
     setTimeout(() => onNext(snapFor(ref.path, ref.constraints)), 0);
   }
-  return () => {};
+  return stopFrom(next);
 };
 export const addDoc = async (ref, data) => {
   const id = `new${(store.__seq = (store.__seq || 0) + 1)}`;
