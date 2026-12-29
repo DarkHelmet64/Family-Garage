@@ -220,14 +220,14 @@ if (typeof window !== "undefined") {
 }
 
 export const initializeApp = () => ({});
-export const getFirestore = () => {
-  // No local copy: what a stalled one is replaced with (see recoverIfStuck).
-  if (typeof window !== "undefined") window.__withoutLocalCopy = true;
+export const getFirestore = () => ({});
+export const initializeFirestore = (_app, settings) => {
+  // Without a local copy: how the app starts again after getting stuck.
+  if (typeof window !== "undefined") window.__withoutLocalCopy = !settings?.localCache;
   return {};
 };
-export const initializeFirestore = () => ({});
 export const persistentLocalCache = (opts) => opts;
-export const persistentMultipleTabManager = () => ({});
+export const persistentSingleTabManager = () => ({});
 export const collection = (_db, ...s) => ({ kind: "collection", path: s.join("/") });
 export const collectionGroup = (_db, name) => ({ kind: "collectionGroup", name });
 export const doc = (_db, ...s) => ({ kind: "doc", path: s.slice(0, -1).join("/"), id: s[s.length - 1] });
@@ -355,4 +355,15 @@ export const runTransaction = async (_db, fn) => {
   });
   for (const write of writes) await write();
   return result;
+};
+
+// The connection check (see keepConnected in app.js). Answers unless a test
+// has the server go silent; restarting it is counted.
+export const getDocFromServer = () =>
+  typeof window !== "undefined" && (window.__neverAnswer || window.__serverSilent) ? new Promise(() => {}) : Promise.resolve({ exists: () => false });
+export const disableNetwork = async () => {
+  window.__restarts = (window.__restarts || 0) + 1;
+};
+export const enableNetwork = async () => {
+  window.__serverSilent = false;
 };

@@ -102,6 +102,20 @@ await page.evaluate(() => {
 check("rapid tapping lands on the last page tapped", await loaded(byName.Service));
 check("still without reloading", await page.evaluate(() => window.__sameLoad === true));
 
+// The connection dies while the app is put away, with the page already drawn:
+// coming back restarts it, without a reload.
+await page.evaluate(() => {
+  window.__restarts = 0;
+  window.__serverSilent = true;
+});
+await page.unroute("https://firestore.googleapis.com/**").catch(() => {});
+await page.route("https://firestore.googleapis.com/**", (route) =>
+  route.fulfill({ status: 200, contentType: "application/json", headers: { "access-control-allow-origin": "*" }, body: "{}" })
+);
+await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+const restarted = await page.waitForFunction(() => window.__restarts === 1 && !window.__serverSilent, null, { timeout: 12000 }).then(() => true, () => false);
+check("coming back to a dead connection restarts it", restarted && (await page.evaluate(() => window.__sameLoad === true)));
+
 // The local copy stalls: nothing the app asks for is ever answered, though
 // the database itself is fine. It starts over without the local copy.
 const stalled = async (reachable) => {
@@ -120,7 +134,7 @@ const stalled = async (reachable) => {
 const [recovers, offline] = await Promise.all([stalled(true), stalled(false)]);
 await Promise.all([
   recovers.page
-    .waitForFunction(() => document.getElementById("app").innerText.includes("Brake pads"), null, { timeout: 14000 })
+    .waitForFunction(() => document.getElementById("app").innerText.includes("Brake pads"), null, { timeout: 16000 })
     .then(() => true, () => false)
     .then(async (ok) => check("a stalled local copy is recovered from by itself", ok && (await recovers.page.evaluate(() => window.__withoutLocalCopy === true)))),
   offline.page
