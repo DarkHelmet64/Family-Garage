@@ -21,7 +21,8 @@ service cloud.firestore {
     function isFamily() {
       return request.auth != null && request.auth.uid in [
         'RgdrVXUcZRRC884Xbms7ixqmzqE2',
-        '6ZCVJBYGI9XbyTYEUAAoNEsdDRl2'
+        '6ZCVJBYGI9XbyTYEUAAoNEsdDRl2',
+        'bpPlZmjZ0pd7xhYHsYYXw9VygUk1'
       ];
     }
 
