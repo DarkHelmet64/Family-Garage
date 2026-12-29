@@ -1,8 +1,10 @@
 name: Notifications
 
-# Hourly: each device is sent to once a day at most, by the first run after the
-# time it picked, on its own clock (see notify/plan.js). Off the hour, when
-# GitHub's scheduler is least busy.
+# Each device gets its daily look once, by the first run after the time it
+# picked, on its own clock (see notify/plan.js); what's waiting for approval is
+# told to the owner on any run. A timer outside GitHub starts this every few
+# minutes (see Notifications in the README), since GitHub's own schedule can be
+# hours late. The hourly one below is only there in case that timer stops.
 on:
   schedule:
     - cron: "7 * * * *"
@@ -11,7 +13,8 @@ on:
       test:
         description: "Send a test notification to every device"
         type: boolean
-        default: true
+        # Off, so a timer that leaves it out can never send tests all day.
+        default: false
 
 permissions:
   contents: read

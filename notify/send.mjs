@@ -96,7 +96,7 @@ export async function run({ store = firestore, send, at = new Date(), test = fal
   const devices = [...new Map((await store.devices()).map((device) => [device.endpoint, device])).values()];
   counts.devices = devices.length;
 
-  // Approvals go out every hour. What was said is remembered on the device
+  // Approvals go out on every run. What was said is remembered on the device
   // before the daily look below, which keeps it.
   const owners = test ? [] : devices.filter((device) => device.uid === OWNER);
   // Rules from before approvals refuse this; the daily ones still go.
@@ -151,11 +151,17 @@ export async function run({ store = firestore, send, at = new Date(), test = fal
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // Not being set up yet is only a failure when someone pressed Run: on the
-  // schedule it would be an email from GitHub every hour.
+  // A failure is only reported as one when someone's testing it: from the
+  // timer it would be an email from GitHub every few minutes. The app says so
+  // itself when a device's daily look stops coming.
+  const testing = process.env.NOTIFY_TEST === "true";
+  process.on("uncaughtException", (err) => {
+    console.error(`Stopped: ${err.message}`);
+    process.exit(testing ? 1 : 0);
+  });
   const notSetUp = (why) => {
     console.error(`${why} See Notifications in the README.`);
-    process.exit(process.env.GITHUB_EVENT_NAME === "schedule" ? 0 : 1);
+    process.exit(testing ? 1 : 0);
   };
   const privateKey = (process.env.VAPID_PRIVATE_KEY || "").trim();
   if (!privateKey) notSetUp("The VAPID_PRIVATE_KEY secret isn't set on this repository.");
@@ -165,10 +171,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   });
   webpush.setVapidDetails("https://github.com/DarkHelmet64/Family-Garage", VAPID_PUBLIC_KEY, privateKey);
   const counts = await run({
-    test: process.env.NOTIFY_TEST === "true",
+    test: testing,
     send: (device, message) =>
       webpush.sendNotification({ endpoint: device.endpoint, keys: device.keys }, JSON.stringify(message), { TTL: 43200, timeout: 30000 }),
   });
   console.log(Object.entries(counts).map(([name, count]) => `${name}: ${count}`).join(", "));
-  if (counts.failed) process.exitCode = 1;
+  if (counts.failed && testing) process.exitCode = 1;
 }
