@@ -1219,3 +1219,61 @@ export function priceDoubt(gallons, totalCents) {
   const perGallonCents = totalCents / gallons;
   return perGallonCents < 50 || perGallonCents > 1200 ? perGallonCents : null;
 }
+
+// ---------------------------------------------------------------------------
+// Does a part's history add up to its count?
+// ---------------------------------------------------------------------------
+
+// How much of each a gallon holds, for a job recorded in another measure than
+// the part is counted in now.
+const PER_GALLON = { gal: 1, qt: 4, pt: 8, cup: 16, oz: 128, l: 3.785411784, ml: 3785.411784 };
+
+function inUnitOf(quantity, from, to) {
+  const n = Number(quantity) || 0;
+  const [a, b] = [from, to].map((unit) => PER_GALLON[String(unit || "").toLowerCase()]);
+  return a && b && a !== b ? (n / a) * b : n;
+}
+
+const isBought = (entry) => !entry.kind || entry.kind === "bought";
+const toCents = (n) => Math.round(n * 100) / 100;
+
+// Everything that has moved one part's count, oldest first, each with what
+// it left behind. `entries` is the stock log and `services` every service in
+// the garage ({ id, vehicleId, ... }).
+//
+// What jobs took comes from the service records themselves, not the log's
+// "job" entries: those started later, and a deleted job's cancel out. The
+// exception is a vehicle since removed, whose records went with it.
+//
+// `gap` is how far the count is above (or below) what the history comes to.
+// `noStart` says the likely reason is only that nobody recorded what was
+// already there; anything else means a missing or wrong entry.
+export function partLedger(part, entries, services, vehicleIds = null) {
+  const rows = [];
+  for (const entry of entries || []) {
+    if (!entry || entry.partId !== part.id) continue;
+    if (entry.kind === "job" && !(entry.vehicleId && vehicleIds && !vehicleIds.has(entry.vehicleId))) continue;
+    const change = entry.change != null ? Number(entry.change) || 0 : isBought(entry) ? Number(entry.quantity) || 0 : 0;
+    rows.push({ on: entry.purchasedOn || null, change, entry });
+  }
+  for (const service of services || []) {
+    for (const used of [...consumedBy(service), ...committedFor(service)]) {
+      if (used.partId !== part.id) continue;
+      rows.push({ on: service.servicedOn || service.dueOn || null, change: -inUnitOf(used.quantity, used.unit, part.unit), service, used });
+    }
+  }
+  // On one day, what came in before what went out; a recount says how the
+  // day ended, so it's last.
+  const rank = (row) => (row.entry?.kind === "start" ? 0 : row.entry?.kind === "recount" ? 3 : row.change > 0 ? 1 : 2);
+  rows.sort((a, b) => String(a.on || "").localeCompare(String(b.on || "")) || rank(a) - rank(b));
+  let total = 0;
+  for (const row of rows) {
+    total += row.change;
+    row.leaves = toCents(total);
+  }
+  total = toCents(total);
+  const count = toCents(Number(part.quantity) || 0);
+  const gap = partKind(part) === "tool" ? 0 : toCents(count - total);
+  const anchored = rows.some((row) => row.entry && (row.entry.kind === "start" || row.entry.kind === "recount"));
+  return { rows, total, count, gap, noStart: gap > 0 && !anchored };
+}

@@ -204,6 +204,8 @@ let formsLocked = false;
 
 // For a login that can look but not change: every sheet opens to be read,
 // unless it says `canSave`.
+export const formsAreLocked = () => formsLocked;
+
 export function lockForms(locked) {
   formsLocked = locked;
 }

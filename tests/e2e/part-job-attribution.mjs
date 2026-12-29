@@ -17,8 +17,8 @@ const historyOf = async (partId) => {
   await page.click(`.part-row[data-id="${partId}"]`);
   await page.waitForSelector(".modal");
   await page.click('.modal button:text-is("View purchase & usage history")');
-  await page.waitForSelector('.modal:has-text("Used on jobs")');
-  return page.locator(".modal").last().locator(".section-title:has-text('Used on jobs') + .list").textContent();
+  await page.waitForSelector('.modal:has-text("What\'s happened")');
+  return page.locator(".modal").last().locator(".section-title:has-text(\"What's happened\") + .list").textContent();
 };
 
 // 1. Log both scheduled jobs as one visit. The filter came from Wiper blades.

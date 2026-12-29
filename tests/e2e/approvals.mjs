@@ -47,8 +47,8 @@ await page.keyboard.press("Enter");
 await page.click("#form-cancel");
 await as(OTHER, "?purchases");
 await page.click('[data-act="show-older-purchases"]');
-await page.click('[data-act="delete-purchase"]');
-check("tapping a purchase does nothing", !(await page.locator(".modal-overlay").count()));
+await page.click('[data-act="edit-purchase"]');
+check("tapping a purchase does nothing", !(await page.locator(".overlay").count()));
 
 await as(OTHER);
 const jobs = await page.locator("#coming-up-body .att-row").count();

@@ -700,8 +700,8 @@ what was already on hand may have been bought years ago, and the purchase log
 is what's been spent.
 
 **🧾 Purchases**, next to **+ Add a part**, lists every logged purchase,
-newest first, with a running total of what's been spent. Tap one to delete
-it — the quantity comes back off the shelf, same as it went on. Only
+newest first, with a running total of what's been spent. Tap one to correct
+or delete it — the count moves to match. Only
 purchases are listed here; using, recounting and jobs are in each part's own
 history.
 
@@ -745,13 +745,23 @@ old way are still treated the old way, so nothing is ever taken off twice.
 ### A part's history
 
 Tapping a part row still opens it for editing, exactly as it always has.
-Inside that sheet, **View purchase & usage history** opens a read-only
-rundown of everywhere it's been: every [logged purchase](#purchases) of it,
-newest first, every Use and recount, and every service across the whole
-garage that's used it or set it aside — done or still booked, each naming its
-own job and vehicle.
-Nothing in it is editable, and closing it leaves the edit sheet underneath
-exactly as you left it, mid-edit or not.
+Inside that sheet, **View purchase & usage history** lists everything that's
+moved its count, newest first, like a bank statement: what each purchase, use,
+recount and job did, and how many that left. Purchases can be corrected there
+(**Edit**), and anything else logged by hand can be undone. Jobs only planned
+are listed apart, since they haven't taken anything yet.
+
+It also says whether the history comes to the count:
+
+- **This doesn't add up** — something is missing or wrong. The part is marked
+  on the shelf too. Correct or add the entry at fault, or, if the history is
+  right, use **Count what's there**: afterwards the two agree.
+- **No starting amount** — the part was already on the shelf before anything
+  was logged. Those are gathered in one button above the shelf, which records
+  the difference as each one's starting amount without changing any count.
+
+The whole shelf is checked once each time the app is opened, and only with a
+signal, since a device's own copy may be missing records.
 
 ### Which vehicles a part fits
 

@@ -18,7 +18,7 @@ const openHistory = async (id) => {
   await page.click(`.part-row[data-id="${id}"]`);
   await page.waitForSelector(".modal");
   await page.click('.modal button:text-is("View purchase & usage history")');
-  await page.waitForSelector('.modal:has-text("Used on jobs")');
+  await page.waitForSelector('.modal:has-text("What\'s happened")');
   await page.waitForTimeout(300); // let it finish sliding up
 };
 
