@@ -1030,14 +1030,24 @@ Setting it up, in this order so nobody is shut out:
    the owner's in `isOwner()` and everyone else's in `isFamily()` in
    `firestore.rules`, and the same in `family.js`. A UID isn't a secret; the
    password is, and never goes in this repo.
-4. Sign in on every device you use.
-5. If you use notifications, give the scheduled job its own key. In **Project
+4. Let the app's API key reach the sign-in service. In the
+   [Google Cloud console](https://console.cloud.google.com/), with the same
+   account and project as Firebase, open **APIs & Services > Credentials** and
+   the key whose value is in `firebase-config.js`. If its APIs are restricted,
+   add **Identity Toolkit API** and **Token Service API**. If it's restricted
+   to **Websites**, list `https://YOUR-NAME.github.io/*` and
+   `https://YOUR-PROJECT.firebaseapp.com/*`: browsers send only the site, not
+   the page, so an address with a path on the end is refused. The sign is
+   "Permission denied on the service" when signing in.
+5. Sign in on every device you use. Don't go on until that works: once the
+   rules are published there's no other way in.
+6. If you use notifications, give the scheduled job its own key. In **Project
    settings > Service accounts**, press **Generate new private key**. On
    GitHub, under **Settings > Secrets and variables > Actions**, add a secret
    named `FIREBASE_SERVICE_ACCOUNT` holding everything in that file, then
    delete the file: it opens the whole database. Run **Actions >
    Notifications** as a test to check it.
-6. Publish `firestore.rules` in the console under **Firestore Database >
+7. Publish `firestore.rules` in the console under **Firestore Database >
    Rules**. Opening the app in a private tab should now ask for the login with
    no **Not now**.
 
